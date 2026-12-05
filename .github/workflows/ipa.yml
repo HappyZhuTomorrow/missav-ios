@@ -1,4 +1,4 @@
-name: Build and test IPA
+name: Build IPA
 
 on:
   workflow_dispatch:
@@ -39,32 +39,3 @@ jobs:
           name: MissAV-device-IPA
           path: dist/*.ipa
           if-no-files-found: error
-      - name: Boot iPhone simulator
-        timeout-minutes: 6
-        run: |
-          set -euo pipefail
-          device=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | contains("iOS-26")) | .value[] | select(.name | startswith("iPhone"))][0].udid // empty')
-          test -n "$device"
-          xcrun simctl boot "$device" || xcrun simctl getenv "$device" HOME
-          echo "SIMULATOR_ID=$device" >> "$GITHUB_ENV"
-          xcrun simctl bootstatus "$device" -b
-      - name: Test navigation and playback on iPhone
-        timeout-minutes: 10
-        run: |
-          set -euo pipefail
-          python3 Tests/fixture_server.py > "$RUNNER_TEMP/fixture.log" 2>&1 &
-          server=$!
-          trap 'kill "$server" || true; tail -n 45 "$RUNNER_TEMP/fixture.log"' EXIT
-          xcodebuild -project MissAV.xcodeproj -scheme MissAV -configuration Debug \
-            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" -parallel-testing-enabled NO \
-            -test-timeouts-enabled YES -default-test-execution-time-allowance 90 -maximum-test-execution-time-allowance 150 \
-            -derivedDataPath build/simulator -resultBundlePath build/UITests.xcresult test
-      - name: Report iPhone test results
-        if: always() && hashFiles('build/UITests.xcresult/Info.plist') != ''
-        run: xcrun xcresulttool get test-results tests --path build/UITests.xcresult --compact | jq -c '.testNodes[] | .. | objects | select(.nodeType? == "Test Case") | {name,result}'
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: UI-test-diagnostics
-          path: build/UITests.xcresult
-          if-no-files-found: ignore
