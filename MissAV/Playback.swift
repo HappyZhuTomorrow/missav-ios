@@ -4,35 +4,30 @@ import WebKit
 
 @MainActor
 final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
-    enum Mode: Equatable { case loading, native, inline, website, error(String) }
-
-    struct Transport {
-        var available = false
-        var playing = false
-        var time = 0.0
-        var duration = 0.0
-        var seekable = false
-    }
-
+    enum Mode: Equatable { case loading, native, error(String) }
     @Published private(set) var mode: Mode = .loading
-    @Published private(set) var status = "准备播放"
-    @Published private(set) var transport = Transport()
+    @Published private(set) var status = "正在读取片源"
     let player = AVPlayer()
 
+    private var active = false
+    private var generation = 0
+    private var frames = [String: WKFrameInfo]()
     private var resolving: Task<Void, Never>?
     private var timeout: Task<Void, Never>?
+    private var relay: MediaSessionRelay?
+    private var source: FilmSource?
     private var itemObservation: NSKeyValueObservation?
     private var playbackObservation: NSKeyValueObservation?
-    private var active = false
-    private var manualWebsite = false
-    private var generation = 0
+    private var failureObserver: NSObjectProtocol?
 
     init(entry: URL) {
-        super.init(entry: entry, autoplay: true)
+        super.init(entry: entry)
+        // This off-screen document only resolves media metadata in the user's site session.
+        webView.frame.size = CGSize(width: 390, height: 700)
         if let url = Bundle.main.url(forResource: "FilmMedia", withExtension: "js"),
            let source = try? String(contentsOf: url, encoding: .utf8) {
             let script = WKUserScript(source: source, injectionTime: .atDocumentEnd,
-                                      forMainFrameOnly: true, in: .defaultClient)
+                                      forMainFrameOnly: false, in: .defaultClient)
             webView.configuration.userContentController.addUserScript(script)
         }
     }
@@ -40,199 +35,213 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
     func start() {
         guard !active else { return }
         active = true
-        webView.configuration.userContentController.add(self, contentWorld: .defaultClient, name: "filmState")
+        webView.configuration.userContentController.add(self, contentWorld: .defaultClient, name: "filmFrame")
+        webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
         open()
     }
 
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard active, mode == .loading, !message.frameInfo.isMainFrame,
+              let location = message.body as? String, let url = URL(string: location),
+              ["https", "http"].contains(url.scheme), frames.count < 64 else { return }
+        frames[location.components(separatedBy: "#")[0]] = message.frameInfo
+    }
+
     override func began() {
-        generation += 1
-        resolving?.cancel()
-        clearNative()
-        transport = Transport()
-        status = "准备播放"
-        mode = manualWebsite ? .website : .loading
-        webView.setAllMediaPlaybackSuspended(false, completionHandler: nil)
+        guard active else { return }
+        reset()
+        mode = .loading
+        status = "正在读取片源"
+        let current = generation
+        timeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(30))
+            guard let self, !Task.isCancelled, self.generation == current, self.source == nil else { return }
+            self.showError("站点未及时返回片源，请稍后重试。")
+        }
+    }
+
+    private func inspect() async -> [String: Any]? {
+        var frame: WKFrameInfo?
+        for _ in 0..<4 {
+            let value = try? await webView.evaluateJavaScript("window.missavFilm?.inspect()", in: frame,
+                                                               contentWorld: .defaultClient) as? [String: Any]
+            guard value?["kind"] as? String == "frame" else { return value }
+            guard let key = value?["url"] as? String, let child = frames[key.components(separatedBy: "#")[0]] else { return nil }
+            frame = child
+        }
+        return nil
     }
 
     override func loaded() {
-        guard active, !manualWebsite else { return }
+        guard active, source == nil else { return }
         resolving?.cancel()
         let current = generation
         resolving = Task { [weak self] in
-            for attempt in 0..<36 {
-                guard let self, self.isCurrent(current), !Task.isCancelled else { return }
-                let result = try? await self.evaluate("window.missavFilm?.inspect()") as? [String: Any]
-                guard self.isCurrent(current), !Task.isCancelled else { return }
-                switch result?["kind"] as? String {
+            for _ in 0..<36 {
+                guard let self, !Task.isCancelled, self.active, self.generation == current else { return }
+                let value = await self.inspect()
+                guard !Task.isCancelled, self.generation == current else { return }
+                switch value?["kind"] as? String {
                 case "gate":
-                    self.mode = .error("请打开原网页完成站点验证，再切回 App 播放器。")
+                    self.showError("站点要求验证。请返回首页完成验证，再重新打开影片。")
                     return
-                case "video", "frame":
-                    if let value = result?["url"] as? String, let url = URL(string: value),
-                       ["https", "http"].contains(url.scheme) {
-                        await self.prepareNative(url, generation: current)
+                case "protected":
+                    self.showError("此片源需要站点授权的内容许可证，当前无法交给系统播放器。")
+                    return
+                case "browserOnly":
+                    self.showError("此片源只提供浏览器媒体流，无法交给系统播放器。")
+                    return
+                case "media":
+                    if let value, let source = await self.makeSource(value),
+                       !Task.isCancelled, self.generation == current {
+                        self.timeout?.cancel()
+                        self.source = source
+                        self.frames.removeAll()
+                        let cookies = source.cookies.filter { cookie in
+                            let domain = cookie.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+                            let host = source.url.host?.lowercased() ?? ""
+                            let urlPath = source.url.path.isEmpty ? "/" : source.url.path
+                            let prefix = cookie.path.hasSuffix("/") ? cookie.path : cookie.path + "/"
+                            return (host == domain || (cookie.domain.hasPrefix(".") && host.hasSuffix("." + domain))) &&
+                                (urlPath == cookie.path || urlPath.hasPrefix(prefix)) && (!cookie.isSecure || source.url.scheme == "https")
+                        }
+                        self.install(AVURLAsset(url: source.url, options: [
+                            AVURLAssetHTTPCookiesKey: cookies, AVURLAssetHTTPUserAgentKey: source.userAgent
+                        ]), resumeAt: 0)
                         return
                     }
-                    if self.mode != .inline {
-                        _ = await self.useInline(generation: current)
-                    }
-                    if result?["kind"] as? String == "frame" || (self.mode == .inline && attempt >= 12) { return }
                 default: break
                 }
-                try? await Task.sleep(for: .milliseconds(350))
+                try? await Task.sleep(for: .milliseconds(400))
             }
-            guard let self, self.isCurrent(current), self.mode == .loading else { return }
-            self.mode = .error("没有找到可播放的视频。可以重新载入，或打开原网页。")
+            guard let self, !Task.isCancelled, self.active, self.generation == current else { return }
+            self.showError("站点未提供可由系统播放器读取的影片地址。")
         }
     }
 
-    private func isCurrent(_ value: Int) -> Bool { active && !manualWebsite && generation == value }
-
-    private func prepareNative(_ url: URL, generation current: Int) async {
-        let cookies = await webView.configuration.websiteDataStore.httpCookieStore.allCookies()
-        guard isCurrent(current), !Task.isCancelled else { return }
-        let host = url.host?.lowercased() ?? ""
-        let path = url.path.isEmpty ? "/" : url.path
-        let applicable = cookies.filter { cookie in
+    private func makeSource(_ value: [String: Any]) async -> FilmSource? {
+        guard let address = value["url"] as? String, let url = URL(string: address),
+              let document = value["page"] as? String, let page = URL(string: document),
+              let userAgent = value["userAgent"] as? String, !userAgent.isEmpty else { return nil }
+        let origins = Set((value["origins"] as? [String] ?? []).compactMap(URL.init(string:)).map(FilmSource.origin))
+            .union([FilmSource.origin(url), FilmSource.origin(page)])
+        let hosts = origins.compactMap { URL(string: $0)?.host?.lowercased() }
+        let cookies = await webView.configuration.websiteDataStore.httpCookieStore.allCookies().filter { cookie in
             let domain = cookie.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
-            let hostMatches = host == domain || (cookie.domain.hasPrefix(".") && host.hasSuffix("." + domain))
-            let pathMatches = path == cookie.path || path.hasPrefix(cookie.path.hasSuffix("/") ? cookie.path : cookie.path + "/")
-            return hostMatches && pathMatches && (!cookie.isSecure || url.scheme == "https") &&
-                (cookie.expiresDate.map { $0 > Date() } ?? true)
+            return (cookie.expiresDate.map { $0 > Date() } ?? true) &&
+                hosts.contains { $0 == domain || (cookie.domain.hasPrefix(".") && $0.hasSuffix("." + domain)) }
         }
-        let asset = AVURLAsset(url: url, options: [AVURLAssetHTTPCookiesKey: applicable])
+        let result = FilmSource(url: url, page: page, userAgent: userAgent,
+                                referrerPolicy: value["policy"] as? String ?? "strict-origin-when-cross-origin",
+                                cors: value["cors"] as? Bool ?? false, origins: origins, cookies: cookies)
+        return result.permits(url) ? result : nil
+    }
+
+    private func install(_ asset: AVURLAsset, resumeAt seconds: Double) {
+        removeItem()
+        status = "正在缓冲"
         let item = AVPlayerItem(asset: asset)
-        player.replaceCurrentItem(with: item)
-        itemObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
+        failureObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime,
+                                                                   object: item, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.recover(item) }
+        }
+        itemObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
             Task { @MainActor in
-                guard let self, self.isCurrent(current), self.player.currentItem === item else { return }
+                guard let self, self.active, self.player.currentItem === item else { return }
                 switch item.status {
                 case .readyToPlay:
-                    guard self.mode != .native else { return }
-                    self.timeout?.cancel()
-                    let position = self.transport.time
-                    self.webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
                     self.mode = .native
-                    if position > 0.5 { self.player.seek(to: CMTime(seconds: position, preferredTimescale: 600)) }
+                    if seconds.isFinite && seconds > 0.5 { self.player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600)) }
                     self.player.play()
-                case .failed: self.fallBackToInline(current)
+                case .failed: self.recover(item)
                 default: break
                 }
             }
         }
         playbackObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
             Task { @MainActor in
-                guard let self, self.mode == .native else { return }
+                guard let self, self.player.currentItem === item else { return }
                 switch player.timeControlStatus {
-                case .playing: self.status = "正在播放"
+                case .playing: self.timeout?.cancel(); self.status = "正在播放"
                 case .paused: self.status = "已暂停"
-                case .waitingToPlayAtSpecifiedRate: self.status = "正在缓冲"
-                @unknown default: self.status = "准备播放"
+                case .waitingToPlayAtSpecifiedRate: self.status = "正在缓冲"; self.armTimeout(for: item)
+                @unknown default: break
                 }
             }
         }
+        player.replaceCurrentItem(with: item)
+        armTimeout(for: item)
+    }
+
+    private func armTimeout(for item: AVPlayerItem) {
+        timeout?.cancel()
         timeout = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(8))
-            guard let self, !Task.isCancelled, self.isCurrent(current), item.status == .unknown else { return }
-            self.fallBackToInline(current)
+            try? await Task.sleep(for: .seconds(16))
+            guard let self, !Task.isCancelled, self.player.currentItem === item,
+                  item.status == .unknown || self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate else { return }
+            self.recover(item)
         }
     }
 
-    private func fallBackToInline(_ current: Int) {
-        let previousPosition = player.currentTime().seconds
-        clearNative()
-        Task {
-            guard isCurrent(current) else { return }
-            await webView.setAllMediaPlaybackSuspended(false)
-            guard isCurrent(current) else { return }
-            if await useInline(generation: current) {
-                if previousPosition.isFinite && previousPosition > 1 {
-                    seek(to: previousPosition)
+    private func recover(_ item: AVPlayerItem) {
+        guard active, player.currentItem === item, let source else { return }
+        guard relay == nil else { return showError("系统播放器无法读取此片源。站点可能已更新授权，或该片源不支持原生播放。") }
+        let position = player.currentTime().seconds
+        removeItem()
+        mode = .loading
+        status = "正在使用站点会话连接片源"
+        let next = MediaSessionRelay(source: source)
+        relay = next
+        let current = generation
+        resolving = Task { [weak self] in
+            do {
+                let local = try await next.start()
+                guard let self, self.active, !Task.isCancelled, self.generation == current, self.relay === next else {
+                    next.stop()
+                    return
                 }
-            } else if isCurrent(current) {
-                mode = .error("当前片源无法在 App 播放器中打开。")
+                self.install(AVURLAsset(url: local), resumeAt: position)
+            } catch {
+                guard let self, self.active, self.generation == current else { return }
+                self.showError("无法建立媒体会话，请重新载入影片。")
             }
         }
-    }
-
-    private func useInline(generation current: Int) async -> Bool {
-        let focused = (try? await evaluate("window.missavFilm?.focus()") as? Bool) == true
-        guard isCurrent(current), focused else { return false }
-        mode = .inline
-        return true
-    }
-
-    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard active, !manualWebsite, mode == .inline || mode == .loading,
-              message.frameInfo.isMainFrame, let body = message.body as? [String: Any] else { return }
-        if body["lost"] as? Bool == true {
-            transport = Transport()
-            if mode == .inline { mode = .loading; loaded() }
-            return
-        }
-        transport = Transport(available: body["controls"] as? Bool ?? false,
-                              playing: body["playing"] as? Bool ?? false,
-                              time: body["time"] as? Double ?? 0,
-                              duration: body["duration"] as? Double ?? 0,
-                              seekable: body["seekable"] as? Bool ?? false)
-    }
-
-    func togglePlayback() {
-        guard mode == .inline else { return }
-        resolving?.cancel()
-        clearNative()
-        Task { _ = try? await evaluate("window.missavFilm?.toggle()") }
-    }
-
-    func seek(to seconds: Double) {
-        guard mode == .inline, seconds.isFinite else { return }
-        resolving?.cancel()
-        clearNative()
-        Task { _ = try? await evaluate("window.missavFilm?.seek(\(max(0, seconds)))") }
-    }
-
-    func showWebsite() {
-        manualWebsite = true
-        generation += 1
-        resolving?.cancel()
-        clearNative()
-        mode = .website
-        Task {
-            _ = try? await evaluate("window.missavFilm?.restore()")
-            guard manualWebsite && active else { return }
-            await webView.setAllMediaPlaybackSuspended(false)
-            if webView.url == nil { open() }
-        }
-    }
-
-    func useAppPlayer() {
-        manualWebsite = false
-        open()
     }
 
     override func failed(_ description: String) {
-        guard mode != .native else { return }
-        resolving?.cancel()
-        clearNative()
-        mode = .error(description)
+        if active && source == nil { showError(description) }
     }
 
-    private func clearNative() {
+    private func removeItem() {
         timeout?.cancel()
         itemObservation = nil
         playbackObservation = nil
+        if let failureObserver { NotificationCenter.default.removeObserver(failureObserver) }
+        failureObserver = nil
         player.pause()
         player.replaceCurrentItem(with: nil)
     }
 
-    func stop() {
-        active = false
+    private func reset() {
         generation += 1
         resolving?.cancel()
-        clearNative()
-        webView.configuration.userContentController.removeScriptMessageHandler(forName: "filmState", contentWorld: .defaultClient)
+        removeItem()
+        relay?.stop()
+        relay = nil
+        source = nil
+        frames.removeAll()
+    }
+
+    private func showError(_ message: String) {
+        reset()
+        mode = .error(message)
+    }
+
+    func stop() {
+        active = false
+        reset()
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "filmFrame", contentWorld: .defaultClient)
         webView.stopLoading()
-        webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
     }
 }
 
