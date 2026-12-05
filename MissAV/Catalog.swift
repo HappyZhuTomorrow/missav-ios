@@ -6,6 +6,7 @@ struct Film: Identifiable, Hashable, Codable {
     let url: URL
     let title: String
     let cover: URL?
+    let preview: URL?
     let duration: String?
     let group: String
 
@@ -72,6 +73,12 @@ final class Catalog: WebSession, ObservableObject {
     override func open() {
         state = .loading
         webView.load(URLRequest(url: requestedURL))
+    }
+
+    func refresh() {
+        guard state != .loading else { return }
+        state = .loading
+        webView.load(URLRequest(url: requestedURL, cachePolicy: .reloadIgnoringLocalCacheData))
     }
 
     func activate() {

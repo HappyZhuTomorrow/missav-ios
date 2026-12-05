@@ -9,26 +9,26 @@ struct LibraryTabs: View {
     @StateObject private var library = FilmLibrary()
     @Environment(\.horizontalSizeClass) private var contentSizeClass
     @State private var tab = LibraryTab.home
-    @State private var nowPlaying: Film?
+    @StateObject private var previews = CardPreviewSelection()
     @State private var query = ""
     @State private var submitted = ""
 
     var body: some View {
         TabView(selection: $tab) {
             Tab("首页", systemImage: "house", value: .home) {
-                tabPage { HomeView(catalog: catalog, play: play) }
+                tabPage { open in HomeView(catalog: catalog, openDetail: open) }
             }
             Tab("发现", systemImage: "safari", value: .discover) {
-                tabPage { DiscoverView(catalog: catalog, showHome: { tab = .home }, play: play) }
+                tabPage { open in DiscoverView(catalog: catalog, showHome: { tab = .home }, openDetail: open) }
             }
             Tab("收藏", systemImage: "heart", value: .favorites) {
-                tabPage { FavoritesView(play: play) }
+                tabPage { open in FavoritesView(openDetail: open) }
             }
             Tab("我的", systemImage: "person.crop.circle", value: .mine) {
-                tabPage { MineView(play: play) }
+                tabPage { open in MineView(openDetail: open) }
             }
             Tab(value: .search, role: .search) {
-                tabPage { FilmSearchView(catalog: catalog, query: $query, submitted: $submitted, play: play) }
+                tabPage { open in FilmSearchView(catalog: catalog, query: $query, submitted: $submitted, openDetail: open) }
                     .searchable(text: $query, prompt: "片名或番号")
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -38,28 +38,32 @@ struct LibraryTabs: View {
             }
         }
         .tabViewStyle(.tabBarOnly)
+        .tabBarMinimizeBehavior(.onScrollDown)
         .environment(\.horizontalSizeClass, .compact)
         .tint(rose)
         .environmentObject(library)
+        .environmentObject(previews)
         .onAppear { catalog.activate() }
-        .fullScreenCover(item: $nowPlaying) { film in
-            PlayerView(film: film)
-                .environmentObject(library)
-                .tint(rose)
-                .preferredColorScheme(.dark)
-        }
+        .onChange(of: tab) { previews.active = nil }
     }
 
-    private func play(_ film: Film) { nowPlaying = film }
+    private func tabPage<Content: View>(@ViewBuilder _ content: @escaping (@escaping (Film) -> Void) -> Content) -> some View {
+        LibraryPage(content: content).environment(\.horizontalSizeClass, contentSizeClass)
+    }
+}
 
-    private func tabPage<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+private struct LibraryPage<Content: View>: View {
+    let content: (@escaping (Film) -> Void) -> Content
+    @EnvironmentObject private var previews: CardPreviewSelection
+    @State private var detail: Film?
+
+    var body: some View {
         NavigationStack {
-            content()
+            content { film in previews.active = nil; detail = film }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(ink.ignoresSafeArea())
+                .navigationDestination(item: $detail) { FilmDetail(film: $0) }
         }
-        // The bar uses the system compact placement; pages retain the device's actual layout.
-        .environment(\.horizontalSizeClass, contentSizeClass)
     }
 }
 
@@ -74,14 +78,11 @@ struct FavoriteAction: View {
 
 struct FilmGrid: View {
     let films: [Film]
-    let play: (Film) -> Void
+    let openDetail: (Film) -> Void
     var body: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 147, maximum: 330), spacing: 14)], alignment: .leading, spacing: 20) {
             ForEach(films) { film in
-                Button { play(film) } label: { FilmCard(film: film) }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("播放，" + film.title)
-                    .contextMenu { FavoriteAction(film: film) }
+                FilmTile(film: film, openDetail: openDetail)
             }
         }
     }
@@ -93,15 +94,11 @@ struct CatalogSurface<Content: View>: View {
 
     var body: some View {
         ZStack {
-            SiteView(webView: catalog.webView)
-                .opacity(catalog.state == .website ? 1 : 0)
-                .allowsHitTesting(catalog.state == .website)
-                .accessibilityHidden(catalog.state != .website)
             switch catalog.state {
             case .ready: content().frame(maxWidth: .infinity, maxHeight: .infinity).background(ink)
             case .loading: ink.overlay { ProgressView("正在载入影片") }
             case .error(let message): LoadError(message: message, retry: catalog.open)
-            case .website: EmptyView()
+            case .website: SiteView(webView: catalog.webView)
             }
         }
     }
@@ -109,11 +106,11 @@ struct CatalogSurface<Content: View>: View {
 
 private struct RemoteListing: View {
     @StateObject private var catalog: Catalog
-    let play: (Film) -> Void
+    let openDetail: (Film) -> Void
 
-    init(url: URL, play: @escaping (Film) -> Void) {
+    init(url: URL, openDetail: @escaping (Film) -> Void) {
         _catalog = StateObject(wrappedValue: Catalog(url: url))
-        self.play = play
+        self.openDetail = openDetail
     }
 
     var body: some View {
@@ -123,7 +120,7 @@ private struct RemoteListing: View {
             } else {
                 ScrollView {
                     VStack(spacing: 22) {
-                        FilmGrid(films: catalog.films, play: play)
+                        FilmGrid(films: catalog.films, openDetail: openDetail)
                         HStack {
                             if let previous = catalog.previousPage {
                                 Button("上一页") { catalog.navigate(to: previous) }.buttonStyle(.glass)
@@ -144,7 +141,7 @@ private struct RemoteListing: View {
 private struct DiscoverView: View {
     @ObservedObject var catalog: Catalog
     let showHome: () -> Void
-    let play: (Film) -> Void
+    let openDetail: (Film) -> Void
     @State private var shuffled: [Film] = []
     @State private var section: String?
     @State private var feed: CatalogLink?
@@ -173,7 +170,7 @@ private struct DiscoverView: View {
             }
             .font(.subheadline.weight(.semibold)).padding(.horizontal, 18).padding(.vertical, 8)
             if let feed {
-                RemoteListing(url: feed.url, play: play).id(feed.url)
+                RemoteListing(url: feed.url, openDetail: openDetail).id(feed.url)
             } else {
                 switch catalog.state {
                 case .loading:
@@ -189,7 +186,7 @@ private struct DiscoverView: View {
                 case .ready:
                     ScrollView {
                         let films = shuffled.filter { section == nil || $0.group == section }
-                        FilmGrid(films: Array(films.prefix(24)), play: play).padding(18).frame(maxWidth: 1040)
+                        FilmGrid(films: Array(films.prefix(24)), openDetail: openDetail).padding(18).frame(maxWidth: 1040)
                     }
                 }
             }
@@ -201,7 +198,7 @@ private struct DiscoverView: View {
 
 private struct FavoritesView: View {
     @EnvironmentObject private var library: FilmLibrary
-    let play: (Film) -> Void
+    let openDetail: (Film) -> Void
 
     var body: some View {
         Group {
@@ -209,7 +206,7 @@ private struct FavoritesView: View {
                 ContentUnavailableView("还没有收藏", systemImage: "heart",
                                        description: Text("在播放页点爱心，或长按影片卡片收藏。"))
             } else {
-                ScrollView { FilmGrid(films: library.favorites, play: play).padding(18).frame(maxWidth: 1040) }
+                ScrollView { FilmGrid(films: library.favorites, openDetail: openDetail).padding(18).frame(maxWidth: 1040) }
             }
         }
         .navigationTitle("收藏")
@@ -219,11 +216,19 @@ private struct FavoritesView: View {
 private struct MineView: View {
     @EnvironmentObject private var library: FilmLibrary
     @AppStorage("player.rate") private var rate = 1.0
+    @AppStorage("library.cardPreviews") private var cardPreviews = true
     @State private var confirmClear = false
-    let play: (Film) -> Void
+    let openDetail: (Film) -> Void
 
     var body: some View {
         List {
+            Section {
+                Toggle("轻点卡片预览", isOn: $cardPreviews)
+            } header: {
+                Text("浏览偏好")
+            } footer: {
+                Text("开启后，轻点封面静音预览，再点一次查看影片详情。")
+            }
             Section("播放偏好") {
                 Picker("默认倍速", selection: $rate) {
                     ForEach(PlayerPreferences.rates, id: \.self) { Text(PlayerPreferences.rateLabel($0)).tag($0) }
@@ -238,7 +243,7 @@ private struct MineView: View {
                     Text("暂无观看记录").foregroundStyle(.secondary)
                 } else {
                     ForEach(library.history) { entry in
-                        Button { play(entry.film) } label: {
+                        Button { openDetail(entry.film) } label: {
                             VStack(alignment: .leading, spacing: 5) {
                                 Text(entry.film.title).lineLimit(2).foregroundStyle(.primary)
                                 Text(entry.film.code + " · " + PlayerPreferences.clock(entry.seconds))
@@ -270,7 +275,7 @@ private struct FilmSearchView: View {
     @Binding var query: String
     @Binding var submitted: String
     @EnvironmentObject private var library: FilmLibrary
-    let play: (Film) -> Void
+    let openDetail: (Film) -> Void
     private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private var matches: [Film] {
@@ -287,7 +292,7 @@ private struct FilmSearchView: View {
                 ContentUnavailableView("搜索影片", systemImage: "magnifyingglass", description: Text("输入片名或番号搜索全站。"))
             } else if submitted == term {
                 let url = catalog.searchURL(for: term)
-                RemoteListing(url: url, play: play).id(url)
+                RemoteListing(url: url, openDetail: openDetail).id(url)
             } else if !matches.isEmpty {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
@@ -296,7 +301,7 @@ private struct FilmSearchView: View {
                             Spacer()
                             Button("搜索全站", action: submit)
                         }
-                        FilmGrid(films: matches, play: play)
+                        FilmGrid(films: matches, openDetail: openDetail)
                     }.padding(18).frame(maxWidth: 1040)
                 }
             } else {

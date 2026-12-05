@@ -22,14 +22,7 @@ struct PlayerView: View {
                                     Color(red: 0.09, green: 0.065, blue: 0.105)],
                            startPoint: .topLeading, endPoint: .bottomTrailing).ignoresSafeArea()
             GeometryReader { geo in
-                if immersive {
-                    ZStack(alignment: .topTrailing) {
-                        screen.frame(maxWidth: .infinity, maxHeight: .infinity)
-                        Button { immersive = false } label: {
-                            Image(systemName: "arrow.down.right.and.arrow.up.left").frame(width: 28, height: 32)
-                        }.buttonStyle(.glass).padding(12).accessibilityLabel("退出全屏")
-                    }
-                } else if geo.size.width > geo.size.height * 1.35 {
+                if geo.size.width > geo.size.height * 1.35 {
                     VStack(spacing: 6) {
                         header
                         HStack(spacing: 12) {
@@ -64,7 +57,9 @@ struct PlayerView: View {
             }
         }
         .foregroundStyle(.white)
-        .statusBarHidden(immersive)
+        .background { SystemFullscreen(player: session.player, isPresented: $immersive) }
+        .onChange(of: immersive) { _, value in session.usingSystemControls = value }
+        .onChange(of: session.mode) { _, mode in if case .error = mode { immersive = false } }
         .sheet(isPresented: $jumpOpen) {
             JumpToTimeSheet(timeline: session.timeline, seek: session.seek)
                 .presentationDetents([.height(240), .medium]).presentationDragIndicator(.visible)
@@ -75,7 +70,7 @@ struct PlayerView: View {
         .onChange(of: session.hasPlayed) { _, played in if played { saveProgress() } }
         .onChange(of: Int(session.timeline.elapsed / 15)) { _, _ in saveProgress() }
         .onChange(of: scenePhase) { _, phase in if phase != .active { saveProgress() } }
-        .onDisappear { saveProgress(); session.stop() }
+        .onDisappear { saveProgress(); if !immersive { session.stop() } }
     }
 
     private func saveProgress() {
@@ -88,6 +83,11 @@ struct PlayerView: View {
             Button { dismiss() } label: { Image(systemName: "xmark").frame(width: 24, height: 30) }
                 .accessibilityLabel("关闭播放器")
             Spacer()
+            Button { immersive = true } label: {
+                Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 24, height: 30)
+            }
+            .disabled(session.mode != .native)
+            .accessibilityLabel("横屏全屏播放")
             Button { library.toggle(film) } label: {
                 Image(systemName: library.contains(film) ? "heart.fill" : "heart").frame(width: 24, height: 30)
                     .foregroundStyle(library.contains(film) ? rose : .white)
@@ -96,8 +96,6 @@ struct PlayerView: View {
             Menu {
                 Button("跳至指定时间", systemImage: "clock") { jumpOpen = true }
                     .disabled(!session.timeline.canSeek || session.mode != .native)
-                Button("全屏画面", systemImage: "arrow.up.left.and.arrow.down.right") { immersive = true }
-                    .disabled(session.mode != .native)
                 Button("重新载入影片", systemImage: "arrow.clockwise", action: session.reloadFilm)
             } label: { Image(systemName: "gearshape").frame(width: 24, height: 30) }
             .accessibilityLabel("播放选项")
@@ -111,8 +109,8 @@ struct PlayerView: View {
             Color.black
             switch session.mode {
             case .native:
-                MovieSurface(player: session.player)
-                Color.clear.contentShape(.rect).onTapGesture { immersive.toggle() }
+                if !immersive { VideoLayer(player: session.player) }
+                Color.clear.contentShape(.rect).onTapGesture { immersive = true }
                     .accessibilityHidden(true)
             case .loading:
                 ProgressView(session.status)

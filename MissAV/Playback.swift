@@ -38,7 +38,11 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
     private var playbackObservation: NSKeyValueObservation?
     private var failureObserver: NSObjectProtocol?
 
-    init(entry: URL) {
+    private let excerptLength: Double?
+    var usingSystemControls = false
+
+    init(entry: URL, excerptLength: Double? = nil) {
+        self.excerptLength = excerptLength
         super.init(entry: entry, autoplay: true)
         // Only AVPlayer presents media. WebKit may briefly initialize the selected film muted.
         webView.frame.size = CGSize(width: 390, height: 700)
@@ -54,6 +58,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
     func start(at seconds: Double, rate: Double, volume: Double) {
         guard !active else { return }
         active = true
+        mode = .loading
         resumeTime = seconds
         setRate(rate)
         setVolume(volume)
@@ -180,6 +185,10 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
         removeItem()
         status = "正在缓冲"
         let item = AVPlayerItem(asset: asset)
+        if let excerptLength {
+            item.forwardPlaybackEndTime = CMTime(seconds: excerptLength, preferredTimescale: 600)
+            item.preferredForwardBufferDuration = 2
+        }
         failureObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime,
                                                                    object: item, queue: .main) { [weak self] note in
             let error = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError
@@ -207,12 +216,16 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
                 guard let self, self.player.currentItem === item else { return }
                 switch player.timeControlStatus {
                 case .playing:
+                    self.wantsPlayback = true
                     if self.playingSince == nil { self.playingSince = Date() }
                     self.timeout?.cancel()
                     self.status = "正在播放"
                     self.playing = true
                     self.hasPlayed = true
                 case .paused:
+                    if self.usingSystemControls, item.status == .readyToPlay, self.playing {
+                        self.wantsPlayback = false
+                    }
                     self.playingSince = nil
                     self.status = "已暂停"
                     self.playing = false
@@ -424,19 +437,5 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
         reset()
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "filmFrame", contentWorld: .defaultClient)
         webView.stopLoading()
-    }
-}
-
-struct MovieSurface: UIViewControllerRepresentable {
-    let player: AVPlayer
-    func makeUIViewController(context: Context) -> AVPlayerViewController {
-        let controller = AVPlayerViewController()
-        controller.showsPlaybackControls = false
-        controller.player = player
-        controller.allowsPictureInPicturePlayback = true
-        return controller
-    }
-    func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
-        if controller.player !== player { controller.player = player }
     }
 }

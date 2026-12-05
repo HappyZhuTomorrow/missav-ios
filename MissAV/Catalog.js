@@ -15,6 +15,26 @@
   const items = new Map();
   const headings = [...document.querySelectorAll("main h2, main h3, section h2, h2")];
   const compact = value => (value || "").replace(/\s+/g, " ").trim();
+  function previewURL(card) {
+    const video = card.querySelector("video");
+    const source = video?.querySelector("source");
+    const candidates = [video?.currentSrc, video?.getAttribute("src"), video?.dataset.src,
+      source?.getAttribute("src"), source?.dataset.src];
+    for (const el of [card, ...card.querySelectorAll("*")]) {
+      for (const attr of el.attributes) {
+        if (/^data-(?:preview(?:-url|-src)?|video-(?:url|src))$/i.test(attr.name))
+          candidates.push(attr.value);
+        else if (/preview|\.mp4|\.webm|\.m3u8/i.test(attr.value))
+          candidates.push(...Array.from(attr.value.matchAll(/["']([^"']+\.(?:mp4|webm|m3u8)(?:\?[^"']*)?)["']/gi), m => m[1]));
+      }
+    }
+    for (const value of candidates) {
+      const candidate = url(value);
+      if (candidate && !/^(?:true|false)$/i.test(value) && (candidate.protocol === "https:" || candidate.origin === location.origin))
+        return candidate.href;
+    }
+    return null;
+  }
   for (const img of document.querySelectorAll("img")) {
     const tile = img.closest(".thumbnail, article, [data-video-id]");
     const link = img.closest("a[href]") || tile?.querySelector("a[href]");
@@ -36,7 +56,7 @@
     const heading = headings.filter(h => !container.contains(h) && (h.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING)).pop();
     const group = compact(heading?.textContent).replace(/(?:更多|查看全部|view all)\s*$/i, "").trim();
     if (!items.has(page.href)) items.set(page.href, {
-      url: page.href, title, cover: image?.href || null, duration, group: group || "首页影片"
+      url: page.href, title, cover: image?.href || null, preview: previewURL(tile || link), duration, group: group || "首页影片"
     });
   }
   const links = [...document.querySelectorAll("a[href]")];

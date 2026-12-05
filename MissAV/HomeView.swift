@@ -5,8 +5,10 @@ let rose = Color(red: 1.0, green: 0.48, blue: 0.69)
 
 struct HomeView: View {
     @ObservedObject var catalog: Catalog
-    let play: (Film) -> Void
+    let openDetail: (Film) -> Void
     @State private var group: String?
+    @State private var position = ScrollPosition(edge: .top)
+    @State private var atTop = true
 
     private var groups: [String] {
         catalog.films.reduce(into: []) { if !$0.contains($1.group) { $0.append($1.group) } }
@@ -18,6 +20,7 @@ struct HomeView: View {
 
     var body: some View {
         CatalogSurface(catalog: catalog) { catalogue }
+            .background { HomeTabReselection(action: returnToTopOrRefresh).frame(width: 0, height: 0) }
             .navigationTitle("首页")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -37,11 +40,25 @@ struct HomeView: View {
                                 ForEach(groups, id: \.self) { Text($0).tag(Optional($0)) }
                             }
                         }
-                        Button("刷新首页", systemImage: "arrow.clockwise") { catalog.open() }
+                        Button("刷新首页", systemImage: "arrow.clockwise") { catalog.refresh() }
                     } label: { Image(systemName: "slider.horizontal.3") }
                     .accessibilityLabel("首页选项")
                 }
             }
+    }
+
+    private func returnToTopOrRefresh() {
+        if catalog.state == .website {
+            let scroll = catalog.webView.scrollView
+            let top = -scroll.adjustedContentInset.top
+            if scroll.contentOffset.y > top + 1 {
+                scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: top), animated: true)
+            } else { catalog.refresh() }
+        } else if catalog.state == .ready && !atTop {
+            withAnimation { position.scrollTo(edge: .top) }
+        } else {
+            catalog.refresh()
+        }
     }
 
     private var catalogue: some View {
@@ -52,11 +69,9 @@ struct HomeView: View {
                         Text(selection ?? "首页精选")
                             .font(.largeTitle.bold())
                             .accessibilityAddTraits(.isHeader)
-                        Button { play(first) } label: { HeroCard(film: first) }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("播放，" + first.title)
+                        FilmTile(film: first, featured: true, openDetail: openDetail)
+                            .id(first.id)
                             .accessibilityIdentifier("hero")
-                            .contextMenu { FavoriteAction(film: first) }
                     }
                     if visibleFilms.count > 1 {
                         HStack(alignment: .firstTextBaseline) {
@@ -66,7 +81,7 @@ struct HomeView: View {
                                 .foregroundStyle(.secondary)
                         }
                         .accessibilityAddTraits(.isHeader)
-                        FilmGrid(films: Array(visibleFilms.dropFirst()), play: play)
+                        FilmGrid(films: Array(visibleFilms.dropFirst()), openDetail: openDetail)
                     }
                 }
             }
@@ -75,12 +90,16 @@ struct HomeView: View {
             .frame(maxWidth: 1040)
             .frame(maxWidth: .infinity)
         }
+        .scrollPosition($position)
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+            geometry.contentOffset.y + geometry.contentInsets.top <= 1
+        } action: { _, value in atTop = value }
         .background(LinearGradient(colors: [Color(red: 0.12, green: 0.076, blue: 0.115), ink],
                                    startPoint: .topLeading, endPoint: .center).ignoresSafeArea())
     }
 }
 
-private struct Cover: View {
+struct Cover: View {
     let film: Film
     var body: some View {
         ZStack {
@@ -97,11 +116,13 @@ private struct Cover: View {
     }
 }
 
-private struct HeroCard: View {
+struct HeroCard: View {
     let film: Film
+    let previewing: Bool
+    let tapLabel: String
     var body: some View {
         Color.clear.aspectRatio(1.46, contentMode: .fit)
-            .overlay { Cover(film: film) }
+            .overlay { Cover(film: film); if previewing { ThumbnailPreview(film: film) } }
             .clipped()
             .overlay {
                 LinearGradient(stops: [.init(color: .clear, location: 0.15),
@@ -117,7 +138,7 @@ private struct HeroCard: View {
                     .font(.caption.monospaced().weight(.semibold))
                     .foregroundStyle(.white.opacity(0.8))
                     Text(film.title).font(.title3.bold()).lineLimit(2)
-                    Label("播放", systemImage: "play.fill")
+                    Label(tapLabel, systemImage: previewing ? "info.circle" : "film")
                         .font(.subheadline.bold()).padding(.horizontal, 16).frame(minHeight: 42)
                         .glassEffect(.regular.tint(rose.opacity(0.55)).interactive(), in: .capsule)
                 }
@@ -131,11 +152,18 @@ private struct HeroCard: View {
 
 struct FilmCard: View {
     let film: Film
+    let previewing: Bool
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             Color.clear.aspectRatio(1.63, contentMode: .fit)
-                .overlay { Cover(film: film) }
+                .overlay { Cover(film: film); if previewing { ThumbnailPreview(film: film) } }
                 .clipped()
+                .overlay(alignment: .topLeading) {
+                    if previewing {
+                        Text("查看详情").font(.caption2.bold()).padding(5)
+                            .background(.black.opacity(0.7), in: .capsule).padding(6)
+                    }
+                }
                 .overlay(alignment: .bottomTrailing) {
                     if let duration = film.duration {
                         Text(duration).font(.caption2.monospacedDigit().bold())
