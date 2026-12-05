@@ -31,7 +31,7 @@ jobs:
           plist=build/package/Payload/MissAV.app/Info.plist
           version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$plist")
           test "$(/usr/libexec/PlistBuddy -c 'Print DTPlatformName' "$plist")" = iphoneos
-          lipo -verify_arch arm64 build/package/Payload/MissAV.app/MissAV
+          lipo build/package/Payload/MissAV.app/MissAV -verify_arch arm64
           (cd build/package && /usr/bin/zip -qry "../../dist/MissAV-$version.ipa" Payload)
           unzip -tq "dist/MissAV-$version.ipa"
       - uses: actions/upload-artifact@v4

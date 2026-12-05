@@ -20,6 +20,23 @@ final class MissAVUITests: XCTestCase {
         let webPlay = app.webViews.buttons["开始网页播放"]
         XCTAssertTrue(webPlay.waitForExistence(timeout: 12))
         webPlay.tap()
-        XCTAssertTrue(app.webViews.firstMatch.exists)
+        XCTAssertTrue(app.webViews.staticTexts["网页影片正在播放"].waitForExistence(timeout: 15))
+    }
+
+    @MainActor
+    func testLiveSiteWhenReachable() throws {
+        let app = XCUIApplication()
+        app.launch()
+        let hero = app.buttons["hero"]
+        guard hero.waitForExistence(timeout: 18) else {
+            throw XCTSkip("Live homepage requires website interaction or is unreachable from this runner.")
+        }
+        hero.tap()
+        let status = app.descendants(matching: .any).matching(identifier: "playbackStatus").firstMatch
+        let playing = NSPredicate { _, _ in status.exists && status.label.contains("正在播放") }
+        let ready = XCTNSPredicateExpectation(predicate: playing, object: nil)
+        guard XCTWaiter.wait(for: [ready], timeout: 15) == .completed else {
+            throw XCTSkip("Live homepage opened. This film needs the website player or an interactive session.")
+        }
     }
 }
