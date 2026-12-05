@@ -14,7 +14,7 @@ struct FilmDetail: View {
         self.film = film
         self.openDetail = openDetail
         self.openCollection = openCollection
-        _page = StateObject(wrappedValue: Catalog(url: film.url, forFilmDetail: true))
+        _page = StateObject(wrappedValue: Catalog(url: film.url, page: .detail))
     }
 
     var body: some View {

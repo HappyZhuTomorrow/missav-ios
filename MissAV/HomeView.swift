@@ -6,17 +6,8 @@ let rose = Color(red: 1.0, green: 0.48, blue: 0.69)
 struct HomeView: View {
     @ObservedObject var catalog: Catalog
     let openDetail: (Film) -> Void
-    @State private var group: String?
     @State private var position = ScrollPosition(edge: .top)
     @State private var atTop = true
-
-    private var groups: [String] {
-        catalog.films.reduce(into: []) { if !$0.contains($1.group) { $0.append($1.group) } }
-    }
-    private var selection: String? { group.flatMap { groups.contains($0) ? $0 : nil } }
-    private var visibleFilms: [Film] {
-        catalog.films.filter { selection == nil || $0.group == selection }
-    }
 
     var body: some View {
         CatalogSurface(catalog: catalog) { catalogue }
@@ -33,16 +24,8 @@ struct HomeView: View {
                     .accessibilityLabel("MissAV")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        if groups.count > 1, catalog.state == .ready {
-                            Picker("栏目", selection: $group) {
-                                Text("全部影片").tag(nil as String?)
-                                ForEach(groups, id: \.self) { Text($0).tag(Optional($0)) }
-                            }
-                        }
-                        Button("刷新首页", systemImage: "arrow.clockwise") { catalog.refresh() }
-                    } label: { Image(systemName: "slider.horizontal.3") }
-                    .accessibilityLabel("首页选项")
+                    Button("刷新首页", systemImage: "arrow.clockwise") { catalog.refresh() }
+                        .disabled(catalog.state == .loading)
                 }
             }
     }
@@ -64,25 +47,27 @@ struct HomeView: View {
     private var catalogue: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                if let first = visibleFilms.first {
-                    VStack(alignment: .leading, spacing: 14) {
-                        Text(selection ?? "首页精选")
-                            .font(.largeTitle.bold())
-                            .accessibilityAddTraits(.isHeader)
-                        FilmTile(film: first, featured: true, openDetail: openDetail)
-                            .id(first.id)
-                            .accessibilityIdentifier("hero")
+                Text("精选").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                if let first = catalog.home.featured.first {
+                    FilmTile(film: first, featured: true, openDetail: openDetail)
+                        .id(first.id).accessibilityIdentifier("hero")
+                    if catalog.home.featured.count > 1 {
+                        FilmGrid(films: Array(catalog.home.featured.dropFirst()), openDetail: openDetail)
                     }
-                    if visibleFilms.count > 1 {
-                        HStack(alignment: .firstTextBaseline) {
-                            Text(selection == nil ? "浏览影片" : "更多影片").font(.title2.bold())
-                            Spacer()
-                            Text("\(visibleFilms.count - 1) 部").font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-                        .accessibilityAddTraits(.isHeader)
-                        FilmGrid(films: Array(visibleFilms.dropFirst()), openDetail: openDetail)
-                    }
+                } else {
+                    Text("站点暂无精选影片").foregroundStyle(.secondary)
+                }
+                let updates = catalog.link(to: .recent)
+                HStack(alignment: .firstTextBaseline) {
+                    Text("最近更新").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    NavigationLink("查看全部", value: LibraryRoute.collection(updates))
+                        .accessibilityLabel("查看全部最近更新")
+                }
+                if catalog.home.recent.isEmpty {
+                    RecentFilmGrid(url: updates.url, openDetail: openDetail).id(updates.url)
+                } else {
+                    FilmGrid(films: catalog.home.recent, openDetail: openDetail)
                 }
             }
             .padding(.horizontal, 18)
@@ -96,6 +81,34 @@ struct HomeView: View {
         } action: { _, value in atTop = value }
         .background(LinearGradient(colors: [Color(red: 0.12, green: 0.076, blue: 0.115), ink],
                                    startPoint: .topLeading, endPoint: .center).ignoresSafeArea())
+    }
+}
+
+private struct RecentFilmGrid: View {
+    @StateObject private var updates: Catalog
+    let openDetail: (Film) -> Void
+
+    init(url: URL, openDetail: @escaping (Film) -> Void) {
+        _updates = StateObject(wrappedValue: Catalog(url: url))
+        self.openDetail = openDetail
+    }
+
+    var body: some View {
+        Group {
+            switch updates.state {
+            case .loading: ProgressView("正在读取最近更新")
+            case .ready:
+                if updates.films.isEmpty {
+                    Text("近期暂无更新").foregroundStyle(.secondary)
+                } else {
+                    FilmGrid(films: Array(updates.films.prefix(12)), openDetail: openDetail)
+                }
+            case .website: Text("点「查看全部」打开站点片单。").foregroundStyle(.secondary)
+            case .error: Button("重新读取最近更新", action: updates.open)
+            }
+        }
+        .onAppear { updates.activate() }
+        .onDisappear { updates.deactivate() }
     }
 }
 

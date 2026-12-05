@@ -5,7 +5,7 @@ private enum LibraryTab: Hashable {
 }
 
 struct LibraryTabs: View {
-    @StateObject private var catalog = Catalog()
+    @StateObject private var catalog = Catalog(page: .home)
     @StateObject private var library = FilmLibrary()
     @Environment(\.horizontalSizeClass) private var contentSizeClass
     @State private var tab = LibraryTab.home
@@ -19,7 +19,7 @@ struct LibraryTabs: View {
                 tabPage { open in HomeView(catalog: catalog, openDetail: open) }
             }
             Tab("发现", systemImage: "safari", value: .discover) {
-                tabPage { open in DiscoverView(catalog: catalog, showHome: { tab = .home }, openDetail: open) }
+                tabPage { _ in DiscoverView(catalog: catalog) }
             }
             Tab("收藏", systemImage: "heart", value: .favorites) {
                 tabPage { open in FavoritesView(openDetail: open) }
@@ -52,9 +52,10 @@ struct LibraryTabs: View {
     }
 }
 
-private enum LibraryRoute: Hashable {
+enum LibraryRoute: Hashable {
     case detail(Film)
     case collection(CatalogLink)
+    case directory(CatalogLink, CatalogPage)
 }
 
 private struct LibraryPage<Content: View>: View {
@@ -63,7 +64,6 @@ private struct LibraryPage<Content: View>: View {
     @State private var path: [LibraryRoute] = []
 
     private func push(_ route: LibraryRoute) {
-        previews.active.removeAll()
         path.append(route)
     }
 
@@ -80,9 +80,12 @@ private struct LibraryPage<Content: View>: View {
                         RemoteListing(url: link.url, openDetail: { push(.detail($0)) })
                             .navigationTitle(link.name).navigationBarTitleDisplayMode(.inline)
                             .toolbar(.hidden, for: .tabBar)
+                    case .directory(let link, let page):
+                        DirectoryListing(link: link, page: page)
                     }
                 }
         }
+        .onChange(of: path) { previews.active.removeAll() }
     }
 }
 
@@ -109,13 +112,14 @@ struct FilmGrid: View {
 
 struct CatalogSurface<Content: View>: View {
     @ObservedObject var catalog: Catalog
+    var loadingLabel = "正在载入影片"
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         ZStack {
             switch catalog.state {
             case .ready: content().frame(maxWidth: .infinity, maxHeight: .infinity).background(ink)
-            case .loading: ink.overlay { ProgressView("正在载入影片") }
+            case .loading: ink.overlay { ProgressView(loadingLabel) }
             case .error(let message): LoadError(message: message, retry: catalog.open)
             case .website: SiteView(webView: catalog.webView)
             }
@@ -140,14 +144,7 @@ private struct RemoteListing: View {
                 ScrollView {
                     VStack(spacing: 22) {
                         FilmGrid(films: catalog.films, openDetail: openDetail)
-                        HStack {
-                            if let previous = catalog.previousPage {
-                                Button("上一页") { catalog.navigate(to: previous) }.buttonStyle(.glass)
-                            }
-                            if let next = catalog.nextPage {
-                                Button("下一页") { catalog.navigate(to: next) }.buttonStyle(.glass)
-                            }
-                        }
+                        CatalogPagination(catalog: catalog)
                     }.padding(18).frame(maxWidth: 1040)
                 }
             }
@@ -157,61 +154,87 @@ private struct RemoteListing: View {
     }
 }
 
-private struct DiscoverView: View {
+private struct CatalogPagination: View {
     @ObservedObject var catalog: Catalog
-    let showHome: () -> Void
-    let openDetail: (Film) -> Void
-    @State private var shuffled: [Film] = []
-    @State private var section: String?
-    @State private var feed: CatalogLink?
-    private var groups: [String] { Array(Set(catalog.films.map(\.group))).sorted() }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Menu {
-                    Button("随心发现") { feed = nil; section = nil }
-                    ForEach(groups, id: \.self) { name in
-                        Button(name) { feed = nil; section = name }
-                    }
-                    if !catalog.feeds.isEmpty {
-                        Section("站点频道") {
-                            ForEach(catalog.feeds) { item in Button(item.name) { feed = item } }
-                        }
-                    }
-                } label: { Label(feed?.name ?? section ?? "随心发现", systemImage: "line.3.horizontal.decrease") }
-                .buttonStyle(.glass)
-                Spacer()
-                if feed == nil {
-                    Button("换一批", systemImage: "shuffle") { shuffled = catalog.films.shuffled() }
-                        .disabled(catalog.films.count < 2)
+        if catalog.previousPage != nil || catalog.nextPage != nil {
+            HStack(spacing: 18) {
+                if let previous = catalog.previousPage {
+                    Button("上一页") { catalog.navigate(to: previous) }
                 }
+                if let next = catalog.nextPage {
+                    Button("下一页") { catalog.navigate(to: next) }
+                }
+            }.buttonStyle(.glass)
+        }
+    }
+}
+
+private struct DiscoverView: View {
+    @ObservedObject var catalog: Catalog
+
+    var body: some View {
+        List {
+            Section("热门榜单") {
+                chart(.today, icon: "flame")
+                chart(.week, icon: "calendar")
+                chart(.month, icon: "chart.bar")
             }
-            .font(.subheadline.weight(.semibold)).padding(.horizontal, 18).padding(.vertical, 8)
-            if let feed {
-                RemoteListing(url: feed.url, openDetail: openDetail).id(feed.url)
-            } else {
-                switch catalog.state {
-                case .loading:
-                    ProgressView("正在载入影片").frame(maxHeight: .infinity)
-                case .error(let message):
-                    LoadError(message: message, retry: catalog.open)
-                case .website:
-                    ContentUnavailableView {
-                        Label("站点需要验证", systemImage: "globe")
-                    } actions: {
-                        Button("前往首页", action: showHome).buttonStyle(.glass)
-                    }
-                case .ready:
-                    ScrollView {
-                        let films = shuffled.filter { section == nil || $0.group == section }
-                        FilmGrid(films: Array(films.prefix(24)), openDetail: openDetail).padding(18).frame(maxWidth: 1040)
-                    }
+            Section("分类浏览") {
+                NavigationLink(value: LibraryRoute.directory(catalog.link(to: .actors), .actors)) {
+                    Label("演员", systemImage: "person.2")
+                }
+                NavigationLink(value: LibraryRoute.directory(catalog.link(to: .tags), .tags)) {
+                    Label("标签", systemImage: "tag")
                 }
             }
         }
+        .scrollContentBackground(.hidden)
         .navigationTitle("发现")
-        .onChange(of: catalog.films, initial: true) { _, films in shuffled = films.shuffled() }
+    }
+
+    private func chart(_ channel: BrowseChannel, icon: String) -> some View {
+        NavigationLink(value: LibraryRoute.collection(catalog.link(to: channel))) {
+            Label(channel.title, systemImage: icon)
+        }
+    }
+}
+
+private struct DirectoryListing: View {
+    let link: CatalogLink
+    let page: CatalogPage
+    @StateObject private var catalog: Catalog
+
+    init(link: CatalogLink, page: CatalogPage) {
+        self.link = link
+        self.page = page
+        _catalog = StateObject(wrappedValue: Catalog(url: link.url, page: page))
+    }
+
+    var body: some View {
+        CatalogSurface(catalog: catalog, loadingLabel: "正在读取" + link.name + "目录") {
+            if catalog.directory.isEmpty {
+                ContentUnavailableView("暂无" + link.name, systemImage: page == .actors ? "person.2" : "tag")
+            } else {
+                List {
+                    ForEach(catalog.directory) { entry in
+                        NavigationLink(value: LibraryRoute.collection(entry)) {
+                            Text(entry.name)
+                        }
+                    }
+                    if catalog.previousPage != nil || catalog.nextPage != nil {
+                        CatalogPagination(catalog: catalog)
+                            .frame(maxWidth: .infinity)
+                            .listRowBackground(Color.clear)
+                    }
+                }.scrollContentBackground(.hidden)
+            }
+        }
+        .navigationTitle(link.name).navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
+        .onAppear { catalog.activate() }
+        .onDisappear { catalog.deactivate() }
     }
 }
 
