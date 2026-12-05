@@ -23,6 +23,9 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
     private var seekSequence = 0
     private var resumeTime = 0.0
     private var wantsPlayback = true
+    private var renewals = 0
+    private var playingSince: Date?
+    private var lastFailure: String?
 
     private var active = false
     private var generation = 0
@@ -70,10 +73,9 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
     }
 
     override func began() {
-        guard active else { return }
+        guard active, source == nil, mode == .loading else { return }
         reset()
-        mode = .loading
-        status = "正在读取片源"
+        status = renewals == 0 ? "正在读取片源" : "正在刷新片源，准备从 \(PlayerPreferences.clock(resumeTime)) 继续"
         let current = generation
         timeout = Task { [weak self] in
             try? await Task.sleep(for: .seconds(40))
@@ -127,6 +129,10 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
                         self.source = source
                         self.webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
                         self.frames.removeAll()
+                        if self.renewals > 0 {
+                            self.connectRelay(source)
+                            return
+                        }
                         let cookies = source.cookies.filter { cookie in
                             let domain = cookie.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
                             let host = source.url.host?.lowercased() ?? ""
@@ -175,8 +181,9 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
         status = "正在缓冲"
         let item = AVPlayerItem(asset: asset)
         failureObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime,
-                                                                   object: item, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.recover(item) }
+                                                                   object: item, queue: .main) { [weak self] note in
+            let error = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError
+            Task { @MainActor in self?.recover(item, error: error) }
         }
         itemObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
             Task { @MainActor in
@@ -184,8 +191,11 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
                 switch item.status {
                 case .readyToPlay:
                     self.mode = .native
-                    self.updateTimeline()
-                    if seconds.isFinite && seconds > 0.5 { self.seek(to: seconds) }
+                    if seconds.isFinite && seconds > 0.5 {
+                        self.performSeek(to: seconds, restoring: true)
+                    } else {
+                        self.updateTimeline()
+                    }
                     if self.wantsPlayback { self.player.play() }
                 case .failed: self.recover(item)
                 default: break
@@ -197,12 +207,17 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
                 guard let self, self.player.currentItem === item else { return }
                 switch player.timeControlStatus {
                 case .playing:
+                    if self.playingSince == nil { self.playingSince = Date() }
                     self.timeout?.cancel()
                     self.status = "正在播放"
                     self.playing = true
                     self.hasPlayed = true
-                case .paused: self.status = "已暂停"; self.playing = false
+                case .paused:
+                    self.playingSince = nil
+                    self.status = "已暂停"
+                    self.playing = false
                 case .waitingToPlayAtSpecifiedRate:
+                    self.playingSince = nil
                     self.status = "正在缓冲"
                     self.playing = self.wantsPlayback
                     self.armTimeout(for: item)
@@ -226,19 +241,33 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
                             start: lower.isFinite ? max(0, lower) : 0,
                             end: upper.isFinite ? max(0, upper) : 0, duration: duration)
         if timeline != next { timeline = next }
+        if pendingSeek == nil, now.isFinite, now > 0 { resumeTime = now }
+        if let playingSince, Date().timeIntervalSince(playingSince) >= 30 {
+            renewals = 0
+            lastFailure = nil
+        }
     }
 
     func seek(to seconds: Double) {
         guard mode == .native, seconds.isFinite, timeline.canSeek else { return }
-        let target = min(timeline.end, max(timeline.start, seconds))
+        performSeek(to: min(timeline.end, max(timeline.start, seconds)))
+    }
+
+    private func performSeek(to target: Double, restoring: Bool = false) {
+        guard let item = player.currentItem else { return }
         seekSequence += 1
         let request = seekSequence
+        resumeTime = target
         pendingSeek = target
         updateTimeline()
         player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero,
-                    toleranceAfter: .zero) { [weak self] _ in
+                    toleranceAfter: .zero) { [weak self] finished in
             Task { @MainActor in
-                guard let self, self.seekSequence == request else { return }
+                guard let self, self.seekSequence == request, self.player.currentItem === item else { return }
+                if restoring && !finished {
+                    self.recover(item, detail: "播放器未能恢复进度")
+                    return
+                }
                 self.pendingSeek = nil
                 self.updateTimeline()
             }
@@ -274,24 +303,60 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
     }
 
     func reloadFilm() {
-        if hasPlayed { resumeTime = timeline.elapsed }
-        open()
+        renewals = 0
+        lastFailure = nil
+        reloadSource()
+    }
+
+    private func reloadSource() {
+        reset()
+        mode = .loading
+        webView.load(URLRequest(url: entry, cachePolicy: .reloadIgnoringLocalCacheData))
+    }
+
+    private func bufferedEnd(for item: AVPlayerItem, at position: Double) -> Double {
+        item.loadedTimeRanges.map(\.timeRangeValue).filter {
+            $0.start.seconds <= position + 1 && $0.end.seconds >= position
+        }.map { $0.end.seconds }.max() ?? position
     }
 
     private func armTimeout(for item: AVPlayerItem) {
         timeout?.cancel()
+        let position = item.currentTime().seconds
+        let start = position.isFinite ? position : 0
+        let buffered = bufferedEnd(for: item, at: start)
         timeout = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(16))
+            try? await Task.sleep(for: .seconds(30))
             guard let self, !Task.isCancelled, self.player.currentItem === item,
-                  item.status == .unknown || self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate else { return }
-            self.recover(item)
+                  item.status == .unknown || (self.wantsPlayback && self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate) else { return }
+            let now = item.currentTime().seconds
+            if now > start + 0.25 || self.bufferedEnd(for: item, at: start) > buffered + 0.25 {
+                self.armTimeout(for: item)
+            } else {
+                self.recover(item, detail: "缓冲连续 30 秒没有进展")
+            }
         }
     }
 
-    private func recover(_ item: AVPlayerItem) {
+    private func recover(_ item: AVPlayerItem, error: NSError? = nil, detail: String? = nil) {
         guard active, player.currentItem === item, let source else { return }
-        guard relay == nil else { return showError("系统播放器无法读取此片源。站点可能已更新授权，或该片源不支持原生播放。") }
-        let position = player.currentTime().seconds
+        let now = item.currentTime().seconds
+        resumeTime = pendingSeek ?? (now.isFinite && now > 0 ? now : resumeTime)
+        let cause = error ?? (item.error as NSError?)
+        let log = item.errorLog()?.events.last
+        lastFailure = relay?.recentFailure ?? cause.map { "\($0.domain) \($0.code)" }
+            ?? log.map { "\($0.errorDomain) \($0.errorStatusCode)" } ?? detail ?? lastFailure
+        if relay == nil {
+            connectRelay(source)
+        } else if renewals < 2 {
+            renewals += 1
+            reloadSource()
+        } else {
+            showError("刷新片源后仍无法继续播放，请稍后重试。")
+        }
+    }
+
+    private func connectRelay(_ source: FilmSource) {
         removeItem()
         mode = .loading
         status = "正在使用站点会话连接片源"
@@ -305,7 +370,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
                     next.stop()
                     return
                 }
-                self.install(AVURLAsset(url: local), resumeAt: position)
+                self.install(AVURLAsset(url: local), resumeAt: self.resumeTime)
             } catch {
                 guard let self, self.active, self.generation == current else { return }
                 self.showError("无法建立媒体会话，请重新载入影片。")
@@ -321,6 +386,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
         timeout?.cancel()
         seekSequence += 1
         pendingSeek = nil
+        playingSince = nil
         playing = false
         itemObservation = nil
         playbackObservation = nil
@@ -343,8 +409,10 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
     }
 
     private func showError(_ message: String) {
+        let position = hasPlayed ? "上次进度 \(PlayerPreferences.clock(resumeTime))。" : ""
+        let detail = lastFailure.map { "（\($0)）" } ?? ""
         reset()
-        mode = .error(message)
+        mode = .error(position + message + detail)
     }
 
     func stop() {

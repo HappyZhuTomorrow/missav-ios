@@ -1,42 +1,44 @@
 import SwiftUI
 
-private enum DockTab: String, CaseIterable, Identifiable {
-    case home = "首页", discover = "发现", favorites = "收藏", mine = "我的", search = "搜索"
-    var id: Self { self }
-    var icon: String {
-        switch self {
-        case .home: "house.fill"
-        case .discover: "safari.fill"
-        case .favorites: "heart.fill"
-        case .mine: "person.crop.circle.fill"
-        case .search: "magnifyingglass"
-        }
-    }
+private enum LibraryTab: Hashable {
+    case home, discover, favorites, mine, search
 }
 
 struct LibraryTabs: View {
     @StateObject private var catalog = Catalog()
     @StateObject private var library = FilmLibrary()
-    @State private var tab = DockTab.home
+    @Environment(\.horizontalSizeClass) private var contentSizeClass
+    @State private var tab = LibraryTab.home
     @State private var nowPlaying: Film?
     @State private var query = ""
     @State private var submitted = ""
 
     var body: some View {
-        NavigationStack {
-            Group {
-                switch tab {
-                case .home: HomeView(catalog: catalog, play: play)
-                case .discover: DiscoverView(catalog: catalog, play: play)
-                case .favorites: FavoritesView(play: play)
-                case .mine: MineView(play: play)
-                case .search: FilmSearchView(catalog: catalog, query: $query, submitted: $submitted, play: play)
-                }
+        TabView(selection: $tab) {
+            Tab("首页", systemImage: "house", value: .home) {
+                tabPage { HomeView(catalog: catalog, play: play) }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(ink.ignoresSafeArea())
-            .safeAreaInset(edge: .bottom, spacing: 0) { dock }
+            Tab("发现", systemImage: "safari", value: .discover) {
+                tabPage { DiscoverView(catalog: catalog, showHome: { tab = .home }, play: play) }
+            }
+            Tab("收藏", systemImage: "heart", value: .favorites) {
+                tabPage { FavoritesView(play: play) }
+            }
+            Tab("我的", systemImage: "person.crop.circle", value: .mine) {
+                tabPage { MineView(play: play) }
+            }
+            Tab(value: .search, role: .search) {
+                tabPage { FilmSearchView(catalog: catalog, query: $query, submitted: $submitted, play: play) }
+                    .searchable(text: $query, prompt: "片名或番号")
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .onSubmit(of: .search) {
+                        submitted = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+            }
         }
+        .tabViewStyle(.tabBarOnly)
+        .environment(\.horizontalSizeClass, .compact)
         .tint(rose)
         .environmentObject(library)
         .onAppear { catalog.activate() }
@@ -50,32 +52,14 @@ struct LibraryTabs: View {
 
     private func play(_ film: Film) { nowPlaying = film }
 
-    private var dock: some View {
-        HStack(spacing: 2) {
-            ForEach(DockTab.allCases) { item in
-                Button { tab = item } label: {
-                    VStack(spacing: 3) {
-                        Image(systemName: item.icon).font(.system(size: 19, weight: .semibold))
-                        Text(item.rawValue).font(.caption2.weight(.semibold))
-                    }
-                    .foregroundStyle(tab == item ? rose : Color.primary.opacity(0.77))
-                    .frame(maxWidth: .infinity, minHeight: 46)
-                    .background {
-                        if tab == item { Capsule().fill(rose.opacity(0.16)) }
-                    }
-                    .contentShape(.capsule)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(item.rawValue)
-                .accessibilityAddTraits(tab == item ? .isSelected : [])
-            }
+    private func tabPage<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        NavigationStack {
+            content()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(ink.ignoresSafeArea())
         }
-        .padding(5)
-        .glassEffect(.regular, in: .capsule)
-        .frame(maxWidth: 510)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 5)
-        .frame(maxWidth: .infinity)
+        // The bar uses the system compact placement; pages retain the device's actual layout.
+        .environment(\.horizontalSizeClass, contentSizeClass)
     }
 }
 
@@ -159,6 +143,7 @@ private struct RemoteListing: View {
 
 private struct DiscoverView: View {
     @ObservedObject var catalog: Catalog
+    let showHome: () -> Void
     let play: (Film) -> Void
     @State private var shuffled: [Film] = []
     @State private var section: String?
@@ -190,7 +175,18 @@ private struct DiscoverView: View {
             if let feed {
                 RemoteListing(url: feed.url, play: play).id(feed.url)
             } else {
-                CatalogSurface(catalog: catalog) {
+                switch catalog.state {
+                case .loading:
+                    ProgressView("正在载入影片").frame(maxHeight: .infinity)
+                case .error(let message):
+                    LoadError(message: message, retry: catalog.open)
+                case .website:
+                    ContentUnavailableView {
+                        Label("站点需要验证", systemImage: "globe")
+                    } actions: {
+                        Button("前往首页", action: showHome).buttonStyle(.glass)
+                    }
+                case .ready:
                     ScrollView {
                         let films = shuffled.filter { section == nil || $0.group == section }
                         FilmGrid(films: Array(films.prefix(24)), play: play).padding(18).frame(maxWidth: 1040)
@@ -235,6 +231,9 @@ private struct MineView: View {
                 Toggle("记录观看进度", isOn: $library.remembersHistory)
             }
             Section {
+                LabeledContent("版本", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—")
+            }
+            Section {
                 if library.history.isEmpty {
                     Text("暂无观看记录").foregroundStyle(.secondary)
                 } else {
@@ -271,7 +270,6 @@ private struct FilmSearchView: View {
     @Binding var query: String
     @Binding var submitted: String
     @EnvironmentObject private var library: FilmLibrary
-    @FocusState private var focused: Bool
     let play: (Film) -> Void
     private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -285,19 +283,6 @@ private struct FilmSearchView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("片名或番号", text: $query)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .focused($focused).submitLabel(.search).onSubmit(submit)
-                if !query.isEmpty {
-                    Button { query = ""; submitted = ""; focused = true } label: { Image(systemName: "xmark.circle.fill") }
-                        .accessibilityLabel("清除搜索")
-                }
-                Button("搜索", action: submit).disabled(term.isEmpty)
-            }
-            .padding(.horizontal, 15).frame(minHeight: 48)
-            .glassEffect(.regular, in: .capsule).padding(.horizontal, 18).padding(.vertical, 8)
             if term.isEmpty {
                 ContentUnavailableView("搜索影片", systemImage: "magnifyingglass", description: Text("输入片名或番号搜索全站。"))
             } else if submitted == term {
@@ -306,7 +291,11 @@ private struct FilmSearchView: View {
             } else if !matches.isEmpty {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
-                        Text("本机匹配").font(.headline)
+                        HStack {
+                            Text("本机匹配").font(.headline)
+                            Spacer()
+                            Button("搜索全站", action: submit)
+                        }
                         FilmGrid(films: matches, play: play)
                     }.padding(18).frame(maxWidth: 1040)
                 }
@@ -318,11 +307,11 @@ private struct FilmSearchView: View {
             Spacer(minLength: 0)
         }
         .navigationTitle("搜索")
+        .onChange(of: term) { _, value in if value.isEmpty { submitted = "" } }
     }
 
     private func submit() {
         guard !term.isEmpty else { return }
         submitted = term
-        focused = false
     }
 }

@@ -90,6 +90,13 @@ final class MediaSessionRelay: NSObject, URLSessionDataDelegate, @unchecked Send
     private var transfers: [Int: Transfer] = [:]
     private var peerTasks: [ObjectIdentifier: URLSessionTask] = [:]
     private var port: UInt16 = 0
+    private var lastFailure: (time: Date, reason: String)?
+    var recentFailure: String? {
+        queue.sync {
+            guard let lastFailure, Date().timeIntervalSince(lastFailure.time) < 60 else { return nil }
+            return lastFailure.reason
+        }
+    }
     private let uriPattern = try! NSRegularExpression(pattern: #"(?<![A-Z0-9-])URI="([^"]+)""#)
 
     init(source: FilmSource) {
@@ -108,8 +115,7 @@ final class MediaSessionRelay: NSObject, URLSessionDataDelegate, @unchecked Send
                     self.starting = reply
                     let config = URLSessionConfiguration.ephemeral
                     config.urlCache = nil
-                    config.timeoutIntervalForRequest = 20
-                    config.timeoutIntervalForResource = 300
+                    config.timeoutIntervalForRequest = 30
                     for cookie in self.source.cookies { config.httpCookieStorage?.setCookie(cookie) }
                     let callbacks = OperationQueue()
                     callbacks.maxConcurrentOperationCount = 1
@@ -235,6 +241,7 @@ final class MediaSessionRelay: NSObject, URLSessionDataDelegate, @unchecked Send
         }
         transfer.response = http
         guard (200..<300).contains(http.statusCode) else {
+            lastFailure = (Date(), "媒体服务器返回 HTTP \(http.statusCode)")
             fail(transfer.peer, (400..<600).contains(http.statusCode) ? http.statusCode : 502)
             return completionHandler(.cancel)
         }
@@ -276,13 +283,19 @@ final class MediaSessionRelay: NSObject, URLSessionDataDelegate, @unchecked Send
         peerTasks.removeValue(forKey: ObjectIdentifier(t.peer))
         if let response = t.response, !(200..<300).contains(response.statusCode) { return }
         guard error == nil, let response = t.response, let base = response.url else {
+            if let e = error as NSError?, !(e.domain == NSURLErrorDomain && e.code == NSURLErrorCancelled) {
+                lastFailure = (Date(), "\(e.domain) \(e.code)")
+            }
             if t.response == nil || (t.manifest && !t.isHead) { fail(t.peer, 502) } else { t.peer.cancel() }
             return
         }
         if t.manifest && !t.isHead {
             guard let text = String(data: t.body, encoding: .utf8)?.trimmingCharacters(in: CharacterSet(charactersIn: "\u{FEFF}")),
                   text.hasPrefix("#EXTM3U"),
-                  let body = try? rewrite(text, base: base) else { return fail(t.peer, 502) }
+                  let body = try? rewrite(text, base: base) else {
+                lastFailure = (Date(), "无法读取媒体播放列表")
+                return fail(t.peer, 502)
+            }
             sendHeaders(t.peer, code: 200, fields: ["Content-Type": "application/vnd.apple.mpegurl", "Content-Length": String(body.count)])
             t.peer.send(content: body, completion: .idempotent)
         }
