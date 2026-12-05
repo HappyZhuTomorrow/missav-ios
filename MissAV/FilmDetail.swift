@@ -9,6 +9,7 @@ struct FilmDetail: View {
     @EnvironmentObject private var previews: CardPreviewSelection
     @State private var showingPlayer = false
     @State private var showingSite = false
+    @State private var relatedSourceIndex = 0
 
     private var film: Film {
         var result = original
@@ -55,12 +56,7 @@ struct FilmDetail: View {
                         metadataRow("演员", links: metadata.actors)
                         metadataRow("标签", links: metadata.tags)
                         Divider().padding(.vertical, 2)
-                        Text("相关影片").font(.title3.bold()).accessibilityAddTraits(.isHeader)
-                        if page.films.isEmpty {
-                            Text("站点暂无相关影片").font(.subheadline).foregroundStyle(.secondary)
-                        } else {
-                            FilmGrid(films: page.films, openDetail: openDetail)
-                        }
+                        relatedSection(metadata)
                     }
                     switch page.state {
                     case .ready: EmptyView()
@@ -74,12 +70,18 @@ struct FilmDetail: View {
                 }.padding(16)
             }.frame(maxWidth: 800)
         }
+        .background {
+            if !showingSite {
+                SiteView(webView: page.webView).overlay(ink).allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
         .navigationTitle("影片详情").navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .onAppear { page.activate() }
         .onDisappear { page.deactivate() }
         .onChange(of: page.state) { _, state in if state == .ready { showingSite = false } }
-        .onChange(of: page.metadata?.title) { _, _ in library.updateMetadata(from: [film] + page.films) }
+        .onChange(of: page.metadata?.title) { _, _ in library.updateMetadata(from: [film]) }
+        .onChange(of: page.films) { _, related in library.updateMetadata(from: related) }
         .sheet(isPresented: $showingSite) {
             NavigationStack {
                 SiteView(webView: page.webView).navigationTitle("站点验证").navigationBarTitleDisplayMode(.inline)
@@ -92,6 +94,28 @@ struct FilmDetail: View {
     private func play() {
         previews.active.removeAll()
         showingPlayer = true
+    }
+
+    @ViewBuilder
+    private func relatedSection(_ metadata: FilmMetadata) -> some View {
+        Text("相关推荐").font(.title3.bold()).accessibilityAddTraits(.isHeader)
+        if !page.films.isEmpty {
+            FilmGrid(films: page.films, openDetail: openDetail)
+        } else if !page.canUseRelatedFallback {
+            ProgressView("正在载入相关推荐")
+        } else {
+            let sources = metadata.actors + metadata.tags
+            if sources.indices.contains(relatedSourceIndex) {
+                let source = sources[relatedSourceIndex]
+                let label = (relatedSourceIndex < metadata.actors.count ? "同演员 · " : "同标签 · ") + source.name
+                RelatedListing(source: source, label: label, currentKey: original.libraryKey, openDetail: openDetail) {
+                    relatedSourceIndex += 1
+                }
+                .id(source.url)
+            } else {
+                Text("暂无相关推荐").font(.subheadline).foregroundStyle(.secondary)
+            }
+        }
     }
 
     private func metadataRow(_ title: String, links: [CatalogLink]) -> some View {
@@ -108,6 +132,60 @@ struct FilmDetail: View {
                 }
             }
         }.font(.subheadline)
+    }
+}
+
+private struct RelatedListing: View {
+    @StateObject private var catalog: Catalog
+    @EnvironmentObject private var library: FilmLibrary
+    @State private var showingSite = false
+    let label: String
+    let currentKey: String
+    let openDetail: (Film) -> Void
+    let exhausted: () -> Void
+
+    init(source: CatalogLink, label: String, currentKey: String, openDetail: @escaping (Film) -> Void,
+         exhausted: @escaping () -> Void) {
+        _catalog = StateObject(wrappedValue: Catalog(url: source.url))
+        self.label = label
+        self.currentKey = currentKey
+        self.openDetail = openDetail
+        self.exhausted = exhausted
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            switch catalog.state {
+            case .loading:
+                ProgressView("正在载入相关推荐")
+            case .ready:
+                let films = catalog.films.filter { $0.libraryKey != currentKey }
+                if !films.isEmpty {
+                    Text(label).font(.subheadline).foregroundStyle(.secondary)
+                    FilmGrid(films: films, openDetail: openDetail)
+                } else if catalog.cursor == nil {
+                    ProgressView().onAppear(perform: exhausted)
+                } else if catalog.continuation == .idle {
+                    ProgressView("正在载入相关推荐").task(id: catalog.cursor) { catalog.loadMore() }
+                }
+                CatalogContinuation(catalog: catalog)
+            case .website:
+                Button("前往站点完成验证") { showingSite = true }.buttonStyle(.glass)
+            case .error(let message):
+                Text(message).font(.subheadline).foregroundStyle(.secondary)
+                Button("重新载入相关推荐", action: catalog.open).buttonStyle(.glass)
+            }
+        }
+        .onAppear { catalog.activate() }
+        .onDisappear { catalog.deactivate() }
+        .onChange(of: catalog.films) { _, films in library.updateMetadata(from: films) }
+        .onChange(of: catalog.state) { _, state in if state == .ready { showingSite = false } }
+        .sheet(isPresented: $showingSite) {
+            NavigationStack {
+                SiteView(webView: catalog.webView).navigationTitle("站点验证").navigationBarTitleDisplayMode(.inline)
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { showingSite = false } } }
+            }
+        }
     }
 }
 

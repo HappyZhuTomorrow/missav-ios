@@ -4,6 +4,11 @@ private enum LibraryTab: Hashable {
     case home, discover, favorites, mine, search
 }
 
+private struct SubmittedSearch {
+    let keyword: String
+    let results: Catalog
+}
+
 struct LibraryTabs: View {
     @StateObject private var catalog = Catalog(page: .home)
     @StateObject private var library = FilmLibrary()
@@ -11,7 +16,7 @@ struct LibraryTabs: View {
     @State private var tab = LibraryTab.home
     @StateObject private var previews = CardPreviewSelection()
     @State private var query = ""
-    @State private var submitted = ""
+    @State private var submitted: SubmittedSearch?
 
     var body: some View {
         TabView(selection: $tab) {
@@ -29,12 +34,6 @@ struct LibraryTabs: View {
             }
             Tab(value: .search, role: .search) {
                 tabPage { open in FilmSearchView(catalog: catalog, query: $query, submitted: $submitted, openDetail: open) }
-                    .searchable(text: $query, prompt: "片名或番号")
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .onSubmit(of: .search) {
-                        submitted = query.trimmingCharacters(in: .whitespacesAndNewlines)
-                    }
             }
         }
         .tabViewStyle(.tabBarOnly)
@@ -144,6 +143,13 @@ private struct RemoteListing: View {
         _catalog = StateObject(wrappedValue: Catalog(url: url))
         self.openDetail = openDetail
     }
+
+    var body: some View { ListingResults(catalog: catalog, openDetail: openDetail) }
+}
+
+private struct ListingResults: View {
+    @ObservedObject var catalog: Catalog
+    let openDetail: (Film) -> Void
 
     var body: some View {
         CatalogSurface(catalog: catalog) {
@@ -394,8 +400,10 @@ private struct MineView: View {
 private struct FilmSearchView: View {
     @ObservedObject var catalog: Catalog
     @Binding var query: String
-    @Binding var submitted: String
+    @Binding var submitted: SubmittedSearch?
     @EnvironmentObject private var library: FilmLibrary
+    @FocusState private var editing: Bool
+    @State private var confirmClear = false
     let openDetail: (Film) -> Void
     private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -408,12 +416,16 @@ private struct FilmSearchView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        ZStack {
             if term.isEmpty {
-                ContentUnavailableView("搜索影片", systemImage: "magnifyingglass", description: Text("输入片名或番号搜索全站。"))
-            } else if submitted == term {
-                let url = catalog.searchURL(for: term)
-                RemoteListing(url: url, openDetail: openDetail).id(url)
+                if library.searchHistory.isEmpty {
+                    ContentUnavailableView("搜索影片", systemImage: "magnifyingglass", description: Text("输入片名或番号搜索全站。"))
+                } else {
+                    historyList
+                }
+            } else if let submitted, submitted.keyword == term {
+                ListingResults(catalog: submitted.results, openDetail: showDetail)
+                    .id(ObjectIdentifier(submitted.results))
             } else if !matches.isEmpty {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
@@ -422,7 +434,7 @@ private struct FilmSearchView: View {
                             Spacer()
                             Button("搜索全站", action: submit)
                         }
-                        FilmGrid(films: matches, openDetail: openDetail)
+                        FilmGrid(films: matches, openDetail: showDetail)
                     }.padding(18).frame(maxWidth: 1040)
                 }
             } else {
@@ -430,14 +442,76 @@ private struct FilmSearchView: View {
                     Label("搜索「" + term + "」", systemImage: "magnifyingglass")
                 } actions: { Button("搜索全站", action: submit).buttonStyle(.glass) }
             }
-            Spacer(minLength: 0)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .safeAreaInset(edge: .bottom, spacing: 0) { searchField }
         .navigationTitle("搜索")
-        .onChange(of: term) { _, value in if value.isEmpty { submitted = "" } }
+        .scrollDismissesKeyboard(.interactively)
+        .onDisappear { editing = false }
+        .onChange(of: term) { _, value in if value.isEmpty { submitted = nil } }
+        .confirmationDialog("清空本机搜索历史？", isPresented: $confirmClear, titleVisibility: .visible) {
+            Button("清空搜索历史", role: .destructive) { library.clearSearchHistory() }
+            Button("取消", role: .cancel) {}
+        }
     }
 
-    private func submit() {
-        guard !term.isEmpty else { return }
-        submitted = term
+    private var searchField: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+            TextField("片名或番号", text: $query)
+                .focused($editing)
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                .submitLabel(.search).onSubmit(submit)
+            if !query.isEmpty {
+                Button {
+                    query = ""
+                    editing = true
+                } label: {
+                    Image(systemName: "xmark.circle.fill").frame(width: 36, height: 44)
+                }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("清除输入")
+            }
+        }
+        .padding(.horizontal, 14).frame(minHeight: 46)
+        .glassEffect(.regular, in: .capsule)
+        .padding(.horizontal, 16).padding(.vertical, 6)
+    }
+
+    private var historyList: some View {
+        List {
+            Section {
+                ForEach(library.searchHistory, id: \.self) { item in
+                    Button { search(for: item) } label: {
+                        Label(item, systemImage: "clock.arrow.circlepath")
+                            .frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .swipeActions {
+                        Button("删除", role: .destructive) { library.removeSearch(item) }
+                    }
+                }
+            } header: {
+                HStack {
+                    Text("搜索历史")
+                    Spacer()
+                    Button("清空") { confirmClear = true }
+                }
+            }
+        }.scrollContentBackground(.hidden)
+    }
+
+    private func submit() { search(for: term) }
+
+    private func search(for value: String) {
+        let keyword = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !keyword.isEmpty else { return }
+        query = keyword
+        submitted = SubmittedSearch(keyword: keyword, results: Catalog(url: catalog.searchURL(for: keyword)))
+        library.recordSearch(keyword)
+        editing = false
+    }
+
+    private func showDetail(_ film: Film) {
+        editing = false
+        openDetail(film)
     }
 }

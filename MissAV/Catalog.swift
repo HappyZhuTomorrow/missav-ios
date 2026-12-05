@@ -50,6 +50,7 @@ struct FilmMetadata: Decodable {
     let title: String?
     let actors: [CatalogLink]
     let tags: [CatalogLink]
+    let hasRelatedSection: Bool
 }
 
 enum CatalogPage: String, Hashable {
@@ -103,6 +104,7 @@ final class Catalog: WebSession, ObservableObject {
     @Published private(set) var state: State = .loading
     @Published private(set) var films: [Film] = []
     @Published private(set) var metadata: FilmMetadata?
+    @Published private(set) var canUseRelatedFallback = false
     @Published private(set) var directory: [CatalogLink] = []
     private var feeds: [CatalogLink] = []
     @Published private(set) var cursor: Cursor?
@@ -173,6 +175,8 @@ final class Catalog: WebSession, ObservableObject {
         filmKeys.removeAll()
         directoryKeys.removeAll()
         films.removeAll()
+        metadata = nil
+        canUseRelatedFallback = false
         directory.removeAll()
         continuation = .idle
         state = .loading
@@ -270,11 +274,18 @@ final class Catalog: WebSession, ObservableObject {
                         }
                     } else if self.page == .detail, let detail = listing.detail,
                        self.webView.url?.lastPathComponent.lowercased() == self.entry.lastPathComponent.lowercased() {
-                        self.metadata = FilmMetadata(title: detail.title, actors: detail.actors.filter { Site.allows($0.url) },
-                                                     tags: detail.tags.filter { Site.allows($0.url) })
-                        self.films = films.filter { $0.libraryKey != self.entry.lastPathComponent.lowercased() }
+                        let actors = detail.actors.filter { Site.allows($0.url) }
+                        let tags = detail.tags.filter { Site.allows($0.url) }
+                        self.metadata = FilmMetadata(title: detail.title ?? self.metadata?.title,
+                                                     actors: actors.isEmpty ? self.metadata?.actors ?? [] : actors,
+                                                     tags: tags.isEmpty ? self.metadata?.tags ?? [] : tags,
+                                                     hasRelatedSection: detail.hasRelatedSection)
+                        var seen: Set<String> = [self.entry.lastPathComponent.lowercased()]
+                        let related = films.filter { seen.insert($0.libraryKey).inserted }
+                        if !related.isEmpty { self.films = related }
+                        if attempt >= 8 || (!detail.hasRelatedSection && attempt >= 2) { self.canUseRelatedFallback = true }
                         self.state = .ready
-                        if attempt >= 7 || (!detail.actors.isEmpty && !detail.tags.isEmpty && !self.films.isEmpty) { return }
+                        if !actors.isEmpty && !tags.isEmpty && !self.films.isEmpty { return }
                     } else if self.page == .actors || self.page == .tags {
                         let entries = (listing.directory ?? []).filter { Site.allows($0.url) }
                         if !entries.isEmpty || listing.empty == true {
@@ -301,6 +312,7 @@ final class Catalog: WebSession, ObservableObject {
                     }
                 } else if self.page != .listing {
                     if attempt >= 9 && self.state != .website {
+                        if self.page == .detail, self.state == .ready { self.canUseRelatedFallback = true }
                         if self.state != .ready {
                             switch self.page {
                             case .home: self.state = .error("暂时无法读取站点的「推荐给你」。")

@@ -121,15 +121,28 @@
     }
   }
   const taxonomy = /\/(actress(?:es)?|actors?|performers?|genres?|tags?|categor(?:y|ies))\/[^/]+\/?$/i;
-  const relatedMarker = '[id*="related" i], [class~="related"], [class*="related-video" i], [data-section="related"], [aria-labelledby*="related" i]';
-  const relates = /(?:相[关關]|相似|類似|类似|推荐|推薦|関連|おすすめ).{0,8}(?:影片|视频|視頻|内容|內容|作品|動画)|猜你喜[欢歡]|(?:你|您)可能(?:也)?[喜愛爱]|related|similar (?:videos|movies)|recommendations|you (?:may|might) also like|おすすめ動画|관련\s*영상/i;
-  const relatedHeadings = detailPage ? [...headings, ...root.querySelectorAll('[role=tab], button, a[href^="#"]')].filter(h => {
+  const relatedMarker = '[id*="related" i], [class~="related"], [class*="related-video" i], [data-section="related"], [aria-labelledby*="related" i], [id*="recommend" i], [data-section*="recommend" i], [x-data^="related" i], [x-data^="recommend" i]';
+  const relates = /相[关關]推[荐薦]|(?:相[关關]|相似|類似|类似|推[荐薦]|関連|おすすめ).{0,8}(?:影片|视频|視頻|内容|內容|作品|動画)|猜你喜[欢歡]|(?:你|您)可能.{0,4}喜[欢歡]|看[过過].{0,12}也(?:看|喜)|related|similar (?:videos|movies)|recommendations|you (?:may|might) also like|おすすめ動画|관련\s*영상/i;
+  const controls = '[role=tab], button, a[href^="#"]';
+  const headingOrControl = 'h2,h3,h4,[role=heading],' + controls;
+  const relatedHeadings = detailPage ? [...document.querySelectorAll(headingOrControl + ',strong,span,div,p')].filter(h => {
+    if (h.closest('header,footer,.thumbnail,article a[href]') ||
+        h.parentElement?.closest(headingOrControl + ',a[href]') ||
+        (h.childElementCount && !h.matches(headingOrControl))) return false;
     const label = compact(h.textContent);
-    return label.length < 65 && relates.test(label);
+    return label.length < 65 && (relates.test(label) || /^(?:推[荐薦]|为你推荐|為你推薦|猜你喜欢|猜你喜歡)$/.test(label));
   }) : [];
+  const relatedControls = relatedHeadings.filter(h => h.matches(controls));
+  const panels = detailPage ? [...document.querySelectorAll(relatedMarker)] : [];
+  for (const control of relatedControls) {
+    const id = control.getAttribute("aria-controls") || control.hash?.slice(1);
+    const panel = id && document.getElementById(id);
+    if (panel) panels.push(panel);
+  }
   function isRelatedCard(el) {
-    if (el.closest(relatedMarker)) return true;
+    if (panels.some(panel => panel.contains(el))) return true;
     return relatedHeadings.some(h => {
+      if (h.matches(controls) && (h.hasAttribute("aria-controls") || h.hash)) return false;
       if (!follows(el, h)) return false;
       const level = Number(h.tagName.slice(1)) || 2;
       const next = headings.find(other => follows(other, h) && (Number(other.tagName.slice(1)) || 2) <= level &&
@@ -194,7 +207,7 @@
     return truncated || null;
   }
   const covers = new Map();
-  for (const img of root.querySelectorAll("img")) {
+  for (const img of (detailPage ? document : root).querySelectorAll("img")) {
     let link = img.closest("a[href]");
     if (!link) {
       const tile = img.closest(".thumbnail,article,[data-video-id]");
@@ -303,8 +316,21 @@
       (root.querySelector("h1") && document.querySelector('meta[property="og:type"][content^="video"]'));
     const title = filmTitle([...root.querySelectorAll("h1")].map(visibleText).concat(
       document.querySelector('meta[property="og:title"]')?.content));
+    if (recognized && !items.size) {
+      const opened = window.__missavOpenedRelatedTabs ??= new WeakSet();
+      const control = relatedControls.find(c => shown(c) && !opened.has(c) &&
+        c.getAttribute("aria-selected") !== "true" && !c.disabled && !c.closest("form"));
+      if (control) {
+        opened.add(control);
+        control.click();
+      }
+      // The mobile page can defer the recommendation grid until it approaches the viewport.
+      const target = panels.find(shown) || relatedHeadings.find(shown) ||
+        (root === document.body ? root.querySelector("footer") : root.lastElementChild);
+      target?.scrollIntoView({block: "start"});
+    }
     return JSON.stringify({films: [...items.values()], detail: recognized ?
-      {title, actors: [...actors.values()], tags: [...tags.values()]} : null});
+      {title, actors: [...actors.values()], tags: [...tags.values()], hasRelatedSection: !!(relatedHeadings.length || panels.length)} : null});
   }
   const feeds = new Map();
   for (const a of links) {

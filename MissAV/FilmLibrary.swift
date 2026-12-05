@@ -14,6 +14,9 @@ struct WatchEntry: Codable, Identifiable, Equatable {
 final class FilmLibrary: ObservableObject {
     @Published private(set) var favorites: [Film]
     @Published private(set) var history: [WatchEntry]
+    @Published private(set) var searchHistory: [String] {
+        didSet { UserDefaults.standard.set(searchHistory, forKey: "library.searchHistory") }
+    }
     @Published var remembersHistory: Bool {
         didSet { UserDefaults.standard.set(remembersHistory, forKey: "library.remembersHistory") }
     }
@@ -22,6 +25,7 @@ final class FilmLibrary: ObservableObject {
         let defaults = UserDefaults.standard
         favorites = defaults.data(forKey: "library.favorites").flatMap { try? JSONDecoder().decode([Film].self, from: $0) } ?? []
         history = defaults.data(forKey: "library.history").flatMap { try? JSONDecoder().decode([WatchEntry].self, from: $0) } ?? []
+        searchHistory = defaults.stringArray(forKey: "library.searchHistory") ?? []
         remembersHistory = defaults.object(forKey: "library.remembersHistory") as? Bool ?? true
     }
 
@@ -50,6 +54,15 @@ final class FilmLibrary: ObservableObject {
         history = []
         persist(history, key: "library.history")
     }
+
+    func recordSearch(_ keyword: String) {
+        let others = searchHistory.filter { $0.caseInsensitiveCompare(keyword) != .orderedSame }
+        searchHistory = [keyword] + others.prefix(29)
+    }
+
+    func removeSearch(_ keyword: String) { searchHistory.removeAll { $0 == keyword } }
+
+    func clearSearchHistory() { searchHistory = [] }
 
     func updateMetadata(from films: [Film]) {
         guard !films.isEmpty, !favorites.isEmpty || !history.isEmpty else { return }
