@@ -1,0 +1,44 @@
+name: MissAV
+options:
+  bundleIdPrefix: io.github.happyzhutomorrow
+  deploymentTarget:
+    iOS: "26.0"
+settings:
+  base:
+    SWIFT_VERSION: 5.0
+    MARKETING_VERSION: 1.0.0
+    CURRENT_PROJECT_VERSION: 1
+    TARGETED_DEVICE_FAMILY: "1,2"
+targets:
+  MissAV:
+    type: application
+    platform: iOS
+    sources:
+      - path: MissAV
+        excludes: ["Catalog.js", "Info.plist"]
+      - path: MissAV/Catalog.js
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.happyzhutomorrow.missav
+        INFOPLIST_FILE: MissAV/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+  MissAVUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [Tests/MissAVUITests.swift]
+    dependencies:
+      - target: MissAV
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.happyzhutomorrow.missav.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: MissAV
+schemes:
+  MissAV:
+    build:
+      targets:
+        MissAV: all
+    test:
+      targets: [MissAVUITests]

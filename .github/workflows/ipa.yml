@@ -1,0 +1,60 @@
+name: Build and test IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate Xcode project
+        run: |
+          set -eu
+          xcodebuild -version
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen generate
+      - name: Build iPhone and iPad release
+        run: |
+          set -euo pipefail
+          xcodebuild -quiet -project MissAV.xcodeproj -scheme MissAV -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build/device \
+            CODE_SIGNING_ALLOWED=NO build
+          mkdir -p build/package/Payload dist
+          ditto build/device/Build/Products/Release-iphoneos/MissAV.app build/package/Payload/MissAV.app
+          plist=build/package/Payload/MissAV.app/Info.plist
+          version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$plist")
+          test "$(/usr/libexec/PlistBuddy -c 'Print DTPlatformName' "$plist")" = iphoneos
+          lipo -verify_arch arm64 build/package/Payload/MissAV.app/MissAV
+          (cd build/package && /usr/bin/zip -qry "../../dist/MissAV-$version.ipa" Payload)
+          unzip -tq "dist/MissAV-$version.ipa"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MissAV-device-IPA
+          path: dist/*.ipa
+          if-no-files-found: error
+      - name: Test navigation and playback on iPhone
+        run: |
+          set -euo pipefail
+          device=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | contains("iOS-26")) | .value[] | select(.name | startswith("iPhone"))][0].udid // empty')
+          test -n "$device"
+          xcrun simctl boot "$device" || xcrun simctl getenv "$device" HOME
+          python3 -m http.server 8931 --bind 127.0.0.1 --directory Tests/Fixtures > "$RUNNER_TEMP/fixture.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" || true' EXIT
+          xcrun simctl bootstatus "$device" -b
+          xcodebuild -quiet -project MissAV.xcodeproj -scheme MissAV -configuration Debug \
+            -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
+            -derivedDataPath build/simulator -resultBundlePath build/UITests.xcresult test
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: UI-test-diagnostics
+          path: build/UITests.xcresult
+          if-no-files-found: ignore
