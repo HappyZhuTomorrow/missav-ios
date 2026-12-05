@@ -3,7 +3,7 @@ import SwiftUI
 import WebKit
 
 @MainActor
-final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
+final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHTTPCookieStoreObserver {
     enum Mode: Equatable { case loading, native, error(String) }
     @Published private(set) var mode: Mode = .loading
     @Published private(set) var status = "正在读取片源"
@@ -17,6 +17,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
     @Published private(set) var timeline = Timeline()
     @Published private(set) var playing = false
     @Published private(set) var hasPlayed = false
+    @Published private(set) var needsSiteConfirmation = false
     let player = AVPlayer()
     private var timeObserver: Any?
     private var pendingSeek: Double?
@@ -24,6 +25,8 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
     private var resumeTime = 0.0
     private var wantsPlayback = true
     private var renewals = 0
+    private var refreshedAfterDenial = false
+    private var cookieSync: Task<Void, Never>?
     private var playingSince: Date?
     private var lastFailure: String?
 
@@ -58,6 +61,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
     func start(at seconds: Double, rate: Double, volume: Double) {
         guard !active else { return }
         active = true
+        webView.configuration.websiteDataStore.httpCookieStore.add(self)
         mode = .loading
         resumeTime = seconds
         setRate(rate)
@@ -119,9 +123,11 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
                 guard !Task.isCancelled, self.generation == current else { return }
                 switch value?["kind"] as? String {
                 case "gate":
-                    self.showError("站点要求验证。请返回首页完成验证，再重新打开影片。")
+                    self.needsSiteConfirmation = true
+                    self.showError("站点要求验证。完成后可从上次进度继续。")
                     return
                 case "protected":
+                    self.needsSiteConfirmation = false
                     self.showError("此片源需要站点授权的内容许可证，当前无法交给系统播放器。")
                     return
                 case "prime":
@@ -168,12 +174,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
               let userAgent = value["userAgent"] as? String, !userAgent.isEmpty else { return nil }
         let origins = Set((value["origins"] as? [String] ?? []).compactMap(URL.init(string:)).map(FilmSource.origin))
             .union([FilmSource.origin(url), FilmSource.origin(page)])
-        let hosts = origins.compactMap { URL(string: $0)?.host?.lowercased() }
-        let cookies = await webView.configuration.websiteDataStore.httpCookieStore.allCookies().filter { cookie in
-            let domain = cookie.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
-            return (cookie.expiresDate.map { $0 > Date() } ?? true) &&
-                hosts.contains { $0 == domain || (cookie.domain.hasPrefix(".") && $0.hasSuffix("." + domain)) }
-        }
+        let cookies = FilmSource.sessionCookies(await webView.configuration.websiteDataStore.httpCookieStore.allCookies(), for: origins)
         let playlists = Set((value["playlists"] as? [String] ?? []).compactMap(URL.init(string:)))
         let result = FilmSource(url: url, page: page, userAgent: userAgent,
                                 referrerPolicy: value["policy"] as? String ?? "strict-origin-when-cross-origin",
@@ -199,6 +200,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
                 guard let self, self.active, self.player.currentItem === item else { return }
                 switch item.status {
                 case .readyToPlay:
+                    self.needsSiteConfirmation = false
                     self.mode = .native
                     if seconds.isFinite && seconds > 0.5 {
                         self.performSeek(to: seconds, restoring: true)
@@ -257,6 +259,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
         if pendingSeek == nil, now.isFinite, now > 0 { resumeTime = now }
         if let playingSince, Date().timeIntervalSince(playingSince) >= 30 {
             renewals = 0
+            refreshedAfterDenial = false
             lastFailure = nil
         }
     }
@@ -317,6 +320,8 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
 
     func reloadFilm() {
         renewals = 0
+        refreshedAfterDenial = false
+        needsSiteConfirmation = false
         lastFailure = nil
         reloadSource()
     }
@@ -357,9 +362,21 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
         resumeTime = pendingSeek ?? (now.isFinite && now > 0 ? now : resumeTime)
         let cause = error ?? (item.error as NSError?)
         let log = item.errorLog()?.events.last
-        lastFailure = relay?.recentFailure ?? cause.map { "\($0.domain) \($0.code)" }
+        let upstream = relay?.recentFailure
+        let httpStatus = upstream?.httpStatus ?? log?.errorStatusCode
+        lastFailure = upstream?.reason ?? cause.map { "\($0.domain) \($0.code)" }
             ?? log.map { "\($0.errorDomain) \($0.errorStatusCode)" } ?? detail ?? lastFailure
-        if relay == nil {
+        if httpStatus == 401 || httpStatus == 403 {
+            needsSiteConfirmation = true
+            if upstream == nil, let httpStatus { lastFailure = "媒体请求返回 HTTP \(httpStatus)" }
+            if refreshedAfterDenial {
+                showError("站点刷新后仍拒绝媒体请求。可前往影片页确认访问权限，再从此处继续。")
+            } else {
+                refreshedAfterDenial = true
+                renewals += 1
+                reloadSource()
+            }
+        } else if relay == nil {
             connectRelay(source)
         } else if renewals < 2 {
             renewals += 1
@@ -375,6 +392,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
         status = "正在使用站点会话连接片源"
         let next = MediaSessionRelay(source: source)
         relay = next
+        cookiesDidChange(in: webView.configuration.websiteDataStore.httpCookieStore)
         let current = generation
         resolving = Task { [weak self] in
             do {
@@ -391,8 +409,18 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
         }
     }
 
+    func cookiesDidChange(in store: WKHTTPCookieStore) {
+        cookieSync?.cancel()
+        guard let relay else { return }
+        cookieSync = Task { [weak self] in
+            let cookies = await store.allCookies()
+            guard !Task.isCancelled, self?.relay === relay else { return }
+            relay.updateWebCookies(cookies)
+        }
+    }
+
     override func failed(_ description: String) {
-        if active && source == nil { showError(description) }
+        if active && mode == .loading && source == nil { showError(description) }
     }
 
     private func removeItem() {
@@ -411,6 +439,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
 
     private func reset() {
         generation += 1
+        cookieSync?.cancel()
         resolving?.cancel()
         resolving = nil
         webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
@@ -430,6 +459,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
 
     func stop() {
         active = false
+        webView.configuration.websiteDataStore.httpCookieStore.remove(self)
         if let timeObserver {
             player.removeTimeObserver(timeObserver)
             self.timeObserver = nil

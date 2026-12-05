@@ -10,6 +10,8 @@ struct PlayerView: View {
     @AppStorage("player.volume") private var volume = 1.0
     @State private var immersive = false
     @State private var jumpOpen = false
+    @State private var confirmingSite = false
+    @State private var resumeAfterConfirmation = false
 
     init(film: Film) {
         self.film = film
@@ -59,7 +61,15 @@ struct PlayerView: View {
         .foregroundStyle(.white)
         .background { SystemFullscreen(player: session.player, isPresented: $immersive) }
         .onChange(of: immersive) { _, value in session.usingSystemControls = value }
-        .onChange(of: session.mode) { _, mode in if case .error = mode { immersive = false } }
+        .onChange(of: session.mode) { _, mode in if case .error = mode { immersive = false; saveProgress() } }
+        .sheet(isPresented: $confirmingSite, onDismiss: {
+            if resumeAfterConfirmation { resumeAfterConfirmation = false; session.reloadFilm() }
+        }) {
+            FilmAccessConfirmation(url: film.url) {
+                resumeAfterConfirmation = true
+                confirmingSite = false
+            }
+        }
         .sheet(isPresented: $jumpOpen) {
             JumpToTimeSheet(timeline: session.timeline, seek: session.seek)
                 .presentationDetents([.height(240), .medium]).presentationDragIndicator(.visible)
@@ -110,13 +120,14 @@ struct PlayerView: View {
             switch session.mode {
             case .native:
                 if !immersive { VideoLayer(player: session.player) }
-                Color.clear.contentShape(.rect).onTapGesture { immersive = true }
-                    .accessibilityHidden(true)
             case .loading:
                 ProgressView(session.status)
             case .error(let message):
                 VStack(spacing: 12) {
                     Text(message).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    if session.needsSiteConfirmation {
+                        Button("前往站点确认", action: { confirmingSite = true }).buttonStyle(.glassProminent)
+                    }
                     Button("重新载入影片", action: session.reloadFilm).buttonStyle(.glass)
                 }.padding()
             }
@@ -125,6 +136,31 @@ struct PlayerView: View {
 
     private var controls: some View {
         PlayerControls(session: session, rate: $rate, volume: $volume, showJump: { jumpOpen = true })
+    }
+}
+
+private struct FilmAccessConfirmation: View {
+    @State private var site: WebSession
+    @Environment(\.dismiss) private var dismiss
+    let resume: () -> Void
+
+    init(url: URL, resume: @escaping () -> Void) {
+        _site = State(initialValue: WebSession(entry: url))
+        self.resume = resume
+    }
+
+    var body: some View {
+        NavigationStack {
+            SiteView(webView: site.webView)
+                .navigationTitle("站点访问确认").navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+                    ToolbarItem(placement: .confirmationAction) { Button("完成并续播", action: resume) }
+                }
+        }.onAppear {
+            site.webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
+            if site.webView.url == nil { site.open() }
+        }.onDisappear { site.webView.stopLoading() }
     }
 }
 

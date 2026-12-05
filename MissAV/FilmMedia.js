@@ -36,7 +36,8 @@
 
   function pickManifest(records, direct, allowTiming) {
     const entries = records.filter(r => r && mediaURL(r.url));
-    const exact = direct && entries.find(r => r.url === direct || r.requested === direct);
+    const matches = direct ? entries.filter(r => r.url === direct || r.requested === direct) : [];
+    const exact = matches.find(r => r.body || r.typed) || matches[0];
     if (exact) return exact;
     const confirmed = entries.filter(r => r.body || r.typed);
     const pool = confirmed.length ? confirmed : allowTiming ? entries : [];
@@ -90,12 +91,16 @@
     const manifest = pickManifest(candidates, direct, !!main);
     const chosen = direct && direct !== manifest?.requested && direct !== manifest?.url ? null : manifest;
     if (chosen?.protected) return {kind: "protected"};
-    const url = chosen?.url || direct;
+    // Keep the actual GET entry point when the page followed a redirect to a per-session manifest.
+    const entry = chosen && (chosen.body || chosen.typed) ? mediaURL(chosen.requested) : "";
+    const url = entry || chosen?.url || direct;
     if (url) {
       const playlists = new Set();
       const origins = new Set([new URL(url).origin]);
       if (chosen) {
         playlists.add(url);
+        playlists.add(chosen.url);
+        origins.add(new URL(chosen.url).origin);
         const related = [chosen];
         for (const r of related) {
           for (const o of r.mediaOrigins || []) if (requestedOrigins.has(o)) origins.add(o);

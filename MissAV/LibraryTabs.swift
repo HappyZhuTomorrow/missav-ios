@@ -44,7 +44,7 @@ struct LibraryTabs: View {
         .environmentObject(library)
         .environmentObject(previews)
         .onAppear { catalog.activate() }
-        .onChange(of: tab) { previews.active = nil }
+        .onChange(of: tab) { previews.active.removeAll() }
     }
 
     private func tabPage<Content: View>(@ViewBuilder _ content: @escaping (@escaping (Film) -> Void) -> Content) -> some View {
@@ -52,17 +52,36 @@ struct LibraryTabs: View {
     }
 }
 
+private enum LibraryRoute: Hashable {
+    case detail(Film)
+    case collection(CatalogLink)
+}
+
 private struct LibraryPage<Content: View>: View {
     let content: (@escaping (Film) -> Void) -> Content
     @EnvironmentObject private var previews: CardPreviewSelection
-    @State private var detail: Film?
+    @State private var path: [LibraryRoute] = []
+
+    private func push(_ route: LibraryRoute) {
+        previews.active.removeAll()
+        path.append(route)
+    }
 
     var body: some View {
-        NavigationStack {
-            content { film in previews.active = nil; detail = film }
+        NavigationStack(path: $path) {
+            content { push(.detail($0)) }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(ink.ignoresSafeArea())
-                .navigationDestination(item: $detail) { FilmDetail(film: $0) }
+                .navigationDestination(for: LibraryRoute.self) { route in
+                    switch route {
+                    case .detail(let film):
+                        FilmDetail(film: film, openDetail: { push(.detail($0)) }, openCollection: { push(.collection($0)) })
+                    case .collection(let link):
+                        RemoteListing(url: link.url, openDetail: { push(.detail($0)) })
+                            .navigationTitle(link.name).navigationBarTitleDisplayMode(.inline)
+                            .toolbar(.hidden, for: .tabBar)
+                    }
+                }
         }
     }
 }
@@ -227,7 +246,7 @@ private struct MineView: View {
             } header: {
                 Text("浏览偏好")
             } footer: {
-                Text("开启后，轻点封面静音预览，再点一次查看影片详情。")
+                Text("可同时轻点多张封面静音预览，再点同一张查看详情。")
             }
             Section("播放偏好") {
                 Picker("默认倍速", selection: $rate) {

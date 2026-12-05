@@ -1,7 +1,7 @@
-(() => {
+(detailPage => {
   const visible = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
   const gates = document.querySelectorAll('dialog[open], [role="dialog"], .fixed.inset-0, #challenge-running');
-  if (document.querySelector("#challenge-stage") ||
+  if (document.querySelector("#challenge-stage, #challenge-running, #challenge-form") ||
       [...gates].some(el => visible(el) && /18|age|年龄|年齡|verify|验证|驗證/i.test(el.textContent)))
     return JSON.stringify({films: [], gate: true});
 
@@ -13,8 +13,29 @@
     } catch { return null; }
   }
   const items = new Map();
-  const headings = [...document.querySelectorAll("main h2, main h3, section h2, h2")];
+  const onSite = u => !!u && !u.username && !u.password && (u.origin === location.origin ||
+    (u.protocol === "https:" && /(?:^|\.)missav\.(?:ai|ws)$/i.test(u.hostname)));
+  const headings = [...document.querySelectorAll("h2,h3,h4,[role=heading]")];
   const compact = value => (value || "").replace(/\s+/g, " ").trim();
+  const root = document.querySelector("main, [role=main]") || document.body;
+  const taxonomy = /\/(actress(?:es)?|actors?|performers?|genres?|tags?|categor(?:y|ies))\/[^/]+\/?$/i;
+  const relatedMarker = '[id*="related" i], [class~="related"], [class*="related-video" i], [data-section="related"], [aria-labelledby*="related" i]';
+  const relates = /(?:相[关關]|相似|類似|类似|推荐|推薦|関連|おすすめ).{0,8}(?:影片|视频|視頻|内容|內容|作品|動画)|猜你喜[欢歡]|(?:你|您)可能(?:也)?[喜愛爱]|related|similar (?:videos|movies)|recommendations|you (?:may|might) also like|おすすめ動画|관련\s*영상/i;
+  const relatedHeadings = detailPage ? [...headings, ...root.querySelectorAll('[role=tab], button, a[href^="#"]')].filter(h => {
+    const label = compact(h.textContent);
+    return label.length < 65 && relates.test(label);
+  }) : [];
+  const follows = (el, after) => !!(after.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+  function isRelatedCard(el) {
+    if (el.closest(relatedMarker)) return true;
+    return relatedHeadings.some(h => {
+      if (!follows(el, h)) return false;
+      const level = Number(h.tagName.slice(1)) || 2;
+      const next = headings.find(other => follows(other, h) && (Number(other.tagName.slice(1)) || 2) <= level &&
+        !other.closest(".thumbnail, article, [data-video-id]"));
+      return !next || follows(next, el);
+    });
+  }
   function previewURL(card) {
     const video = card.querySelector("video");
     const source = video?.querySelector("source");
@@ -39,11 +60,12 @@
     const tile = img.closest(".thumbnail, article, [data-video-id]");
     const link = img.closest("a[href]") || tile?.querySelector("a[href]");
     const page = url(link?.getAttribute("href"));
-    if (!page || page.origin !== location.origin) continue;
+    if (!onSite(page)) continue;
+    if (detailPage && (!isRelatedCard(img) || page.pathname.replace(/\/$/, "") === location.pathname.replace(/\/$/, ""))) continue;
     const slug = page.pathname.split("/").filter(Boolean).pop() || "";
     if (!tile && !/^(?=.*\d)[a-z\d]+(?:[-_][a-z\d]+)+$/i.test(slug)) continue;
     const container = tile?.parentElement || link.parentElement?.parentElement;
-    if (!container || /\/(actresses|genres|makers|series|labels|directors|search)(\/|$)/i.test(page.pathname)) continue;
+    if (!container || taxonomy.test(page.pathname) || /\/(makers|series|labels|directors|search)(\/|$)/i.test(page.pathname)) continue;
     const sibling = [...container.querySelectorAll("a[href]")].find(a =>
       !a.querySelector("img") && url(a.getAttribute("href"))?.pathname === page.pathname && compact(a.textContent).length > 0 &&
       !/^\d{1,3}:\d{2}(:\d{2})?$/.test(compact(a.textContent)));
@@ -62,8 +84,31 @@
   const links = [...document.querySelectorAll("a[href]")];
   const local = a => {
     const u = url(a?.getAttribute("href"));
-    return u?.origin === location.origin ? u : null;
+    return onSite(u) ? u : null;
   };
+  if (detailPage) {
+    const actors = new Map(), tags = new Map();
+    for (const a of root.querySelectorAll("a[href]")) {
+      if (a.closest("header, nav, footer, aside, .thumbnail, [role=navigation]") || isRelatedCard(a)) continue;
+      const u = local(a), match = u && taxonomy.exec(u.pathname);
+      if (!u || u.pathname === location.pathname && u.search === location.search) continue;
+      // Some locales link to a filtered results page from a labelled metadata row.
+      const row = a.closest("dd, li, p, div");
+      const label = compact(row?.matches("dd") ? row.previousElementSibling?.textContent : row?.firstElementChild?.textContent);
+      const actor = match ? /^(?:act|perform)/i.test(match[1]) :
+        /^(?:演[员員]|女[优優]|出演者|cast|actress(?:es)?|actors?)\s*[:：]?$/i.test(label);
+      const tag = match || a.relList.contains("tag") || /^(?:标[签籤]|標籤|分[类類]|[类類][型別]|ジャンル|genres?|tags?)\s*[:：]?$/i.test(label);
+      if (!actor && !tag) continue;
+      const name = compact(a.textContent) || compact(a.title || a.querySelector("img")?.alt);
+      if (!name || name.length > 100) continue;
+      const group = actor ? actors : tags;
+      group.set(u.href, {name, url: u.href});
+    }
+    const recognized = actors.size || tags.size || items.size || root.querySelector("video, #player, [data-player], .plyr") ||
+      (root.querySelector("h1") && document.querySelector('meta[property="og:type"][content^="video"]'));
+    return JSON.stringify({films: [...items.values()], detail: recognized ?
+      {actors: [...actors.values()], tags: [...tags.values()]} : null});
+  }
   const feeds = new Map();
   for (const a of links) {
     const u = local(a), name = compact(a.textContent || a.title);
@@ -82,7 +127,8 @@
     /\/search(?:\/|$)/i.test(action.pathname) && input.name && !form.hasAttribute("onsubmit");
   const isSearch = /\/search(?:\/|$)/i.test(location.pathname) || new URLSearchParams(location.search).has(input?.name || "q");
   const main = document.querySelector("main") || document.body;
-  const empty = !items.size && isSearch && /没有.{0,10}(?:结果|影片)|沒有.{0,10}(?:結果|影片)|未找到|找不到|无搜索结果|no (?:videos?|results?) (?:found|matching)|0 (?:results|videos)/i.test(main.innerText);
+  const empty = !items.size && (isSearch || taxonomy.test(location.pathname)) &&
+    /没有.{0,10}(?:结果|影片)|沒有.{0,10}(?:結果|影片)|未找到|找不到|无搜索结果|no (?:videos?|results?)|0 (?:results|videos)/i.test(main.innerText);
   return JSON.stringify({films: [...items.values()], feeds: [...feeds.values()], empty, next: page("next"),
     previous: page("prev"), searchAction: hasSearch ? action.href : null, searchField: hasSearch ? input.name : null});
-})()
+})

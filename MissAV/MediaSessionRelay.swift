@@ -12,6 +12,15 @@ struct FilmSource {
     let cookies: [HTTPCookie]
     let playlists: Set<URL>
 
+    static func sessionCookies(_ cookies: [HTTPCookie], for origins: Set<String>) -> [HTTPCookie] {
+        let hosts = origins.compactMap { URL(string: $0)?.host?.lowercased() }
+        return cookies.filter { cookie in
+            let domain = cookie.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+            return (cookie.expiresDate.map { $0 > Date() } ?? true) &&
+                hosts.contains { $0 == domain || (cookie.domain.hasPrefix(".") && $0.hasSuffix("." + domain)) }
+        }
+    }
+
     static func origin(_ url: URL) -> String {
         guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: true) else { return "" }
         parts.user = nil
@@ -90,17 +99,23 @@ final class MediaSessionRelay: NSObject, URLSessionDataDelegate, @unchecked Send
     private var transfers: [Int: Transfer] = [:]
     private var peerTasks: [ObjectIdentifier: URLSessionTask] = [:]
     private var port: UInt16 = 0
-    private var lastFailure: (time: Date, reason: String)?
-    var recentFailure: String? {
+    struct Failure {
+        let reason: String
+        var httpStatus: Int? = nil
+    }
+    private var lastFailure: (time: Date, failure: Failure)?
+    var recentFailure: Failure? {
         queue.sync {
             guard let lastFailure, Date().timeIntervalSince(lastFailure.time) < 60 else { return nil }
-            return lastFailure.reason
+            return lastFailure.failure
         }
     }
     private let uriPattern = try! NSRegularExpression(pattern: #"(?<![A-Z0-9-])URI="([^"]+)""#)
+    private var webCookies: [HTTPCookie]
 
     init(source: FilmSource) {
         self.source = source
+        webCookies = source.cookies
         playlists = source.playlists
     }
 
@@ -116,7 +131,7 @@ final class MediaSessionRelay: NSObject, URLSessionDataDelegate, @unchecked Send
                     let config = URLSessionConfiguration.ephemeral
                     config.urlCache = nil
                     config.timeoutIntervalForRequest = 30
-                    for cookie in self.source.cookies { config.httpCookieStorage?.setCookie(cookie) }
+                    for cookie in self.webCookies { config.httpCookieStorage?.setCookie(cookie) }
                     let callbacks = OperationQueue()
                     callbacks.maxConcurrentOperationCount = 1
                     callbacks.underlyingQueue = self.queue
@@ -125,6 +140,27 @@ final class MediaSessionRelay: NSObject, URLSessionDataDelegate, @unchecked Send
                     listener.newConnectionHandler = { [weak self] peer in self?.accept(peer) }
                     listener.start(queue: self.queue)
                 } catch { reply.resume(throwing: error) }
+            }
+        }
+    }
+
+    func updateWebCookies(_ cookies: [HTTPCookie]) {
+        let fresh = FilmSource.sessionCookies(cookies, for: source.origins)
+        queue.async {
+            let previous = self.webCookies
+            self.webCookies = fresh
+            guard let jar = self.session?.configuration.httpCookieStorage else { return }
+            func sameKey(_ a: HTTPCookie, _ b: HTTPCookie) -> Bool {
+                a.domain == b.domain && a.path == b.path && a.name == b.name
+            }
+            for old in previous where !fresh.contains(where: { sameKey($0, old) }) {
+                if let stored = jar.cookies?.first(where: { sameKey($0, old) }), stored.value == old.value {
+                    jar.deleteCookie(stored)
+                }
+            }
+            for cookie in fresh {
+                let old = previous.first { sameKey($0, cookie) }
+                if old?.value != cookie.value || old?.expiresDate != cookie.expiresDate { jar.setCookie(cookie) }
             }
         }
     }
@@ -241,7 +277,10 @@ final class MediaSessionRelay: NSObject, URLSessionDataDelegate, @unchecked Send
         }
         transfer.response = http
         guard (200..<300).contains(http.statusCode) else {
-            lastFailure = (Date(), "媒体服务器返回 HTTP \(http.statusCode)")
+            let url = dataTask.originalRequest?.url
+            let kind = url.map { playlists.contains($0) || $0.pathExtension.lowercased() == "m3u8" } == true
+                ? "播放列表" : (url == source.url ? "影片" : "媒体资源")
+            lastFailure = (Date(), Failure(reason: "\(kind)请求返回 HTTP \(http.statusCode)", httpStatus: http.statusCode))
             fail(transfer.peer, (400..<600).contains(http.statusCode) ? http.statusCode : 502)
             return completionHandler(.cancel)
         }
@@ -284,7 +323,7 @@ final class MediaSessionRelay: NSObject, URLSessionDataDelegate, @unchecked Send
         if let response = t.response, !(200..<300).contains(response.statusCode) { return }
         guard error == nil, let response = t.response, let base = response.url else {
             if let e = error as NSError?, !(e.domain == NSURLErrorDomain && e.code == NSURLErrorCancelled) {
-                lastFailure = (Date(), "\(e.domain) \(e.code)")
+                lastFailure = (Date(), Failure(reason: "\(e.domain) \(e.code)"))
             }
             if t.response == nil || (t.manifest && !t.isHead) { fail(t.peer, 502) } else { t.peer.cancel() }
             return
@@ -293,7 +332,7 @@ final class MediaSessionRelay: NSObject, URLSessionDataDelegate, @unchecked Send
             guard let text = String(data: t.body, encoding: .utf8)?.trimmingCharacters(in: CharacterSet(charactersIn: "\u{FEFF}")),
                   text.hasPrefix("#EXTM3U"),
                   let body = try? rewrite(text, base: base) else {
-                lastFailure = (Date(), "无法读取媒体播放列表")
+                lastFailure = (Date(), Failure(reason: "无法读取媒体播放列表"))
                 return fail(t.peer, 502)
             }
             sendHeaders(t.peer, code: 200, fields: ["Content-Type": "application/vnd.apple.mpegurl", "Content-Length": String(body.count)])

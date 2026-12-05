@@ -2,41 +2,139 @@ import SwiftUI
 
 struct FilmDetail: View {
     let film: Film
+    let openDetail: (Film) -> Void
+    let openCollection: (CatalogLink) -> Void
+    @StateObject private var page: Catalog
     @EnvironmentObject private var library: FilmLibrary
+    @EnvironmentObject private var previews: CardPreviewSelection
     @State private var showingPlayer = false
+    @State private var showingSite = false
+
+    init(film: Film, openDetail: @escaping (Film) -> Void, openCollection: @escaping (CatalogLink) -> Void) {
+        self.film = film
+        self.openDetail = openDetail
+        self.openCollection = openCollection
+        _page = StateObject(wrappedValue: Catalog(url: film.url, forFilmDetail: true))
+    }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Color.clear.aspectRatio(16.0 / 9, contentMode: .fit)
-                    .overlay { Cover(film: film) }
-                    .clipped().clipShape(.rect(cornerRadius: 16))
-                Text(film.title).font(.title2.bold()).textSelection(.enabled)
-                HStack(spacing: 12) {
-                    Text(film.code).font(.subheadline.monospaced().bold()).foregroundStyle(rose)
-                    if let duration = film.duration { Label(duration, systemImage: "clock") }
-                }.font(.subheadline).foregroundStyle(.secondary)
-                if !film.group.isEmpty { Text(film.group).font(.subheadline).foregroundStyle(.secondary) }
-                let resume = library.resumeTime(for: film)
-                HStack {
-                    Button {
-                        showingPlayer = true
-                    } label: {
-                        Label(resume > 0 ? "从 \(PlayerPreferences.clock(resume)) 继续" : "播放影片", systemImage: "play.fill")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.glassProminent).controlSize(.large)
-                    Button { library.toggle(film) } label: {
-                        Image(systemName: library.contains(film) ? "heart.fill" : "heart")
-                    }
-                    .accessibilityLabel(library.contains(film) ? "取消收藏" : "收藏影片")
-                    .buttonStyle(.glass).controlSize(.large)
+            VStack(alignment: .leading, spacing: 0) {
+                Button(action: play) {
+                    Color.black.aspectRatio(16.0 / 9, contentMode: .fit)
+                        .overlay { Cover(film: film) }.clipped()
+                        .overlay {
+                            Image(systemName: "play.fill").font(.title)
+                                .frame(width: 60, height: 60)
+                                .background(.black.opacity(0.65), in: .circle)
+                        }
+                        .overlay(alignment: .bottomTrailing) {
+                            if let duration = film.duration {
+                                Text(duration).font(.caption.monospacedDigit().bold()).padding(5)
+                                    .background(.black.opacity(0.75), in: .rect(cornerRadius: 4)).padding(8)
+                            }
+                        }
                 }
-            }.padding(18).frame(maxWidth: 760)
+                .buttonStyle(.plain).foregroundStyle(.white).accessibilityLabel("播放影片")
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(film.title).font(.title2.bold()).textSelection(.enabled)
+                    Text(film.code).font(.subheadline.monospaced().bold()).foregroundStyle(rose)
+                    let resume = library.resumeTime(for: film)
+                    HStack {
+                        Button(action: play) {
+                            Label(resume > 0 ? "从 \(PlayerPreferences.clock(resume)) 继续" : "播放影片", systemImage: "play.fill")
+                                .frame(maxWidth: .infinity)
+                        }.buttonStyle(.glassProminent)
+                        Button { library.toggle(film) } label: {
+                            Label(library.contains(film) ? "已收藏" : "收藏", systemImage: library.contains(film) ? "heart.fill" : "heart")
+                        }.buttonStyle(.glass)
+                    }.controlSize(.large)
+                    Divider()
+                    if let metadata = page.metadata {
+                        metadataRow("演员", links: metadata.actors)
+                        metadataRow("标签", links: metadata.tags)
+                        Divider().padding(.vertical, 2)
+                        Text("相关影片").font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                        if page.films.isEmpty {
+                            Text("站点暂无相关影片").font(.subheadline).foregroundStyle(.secondary)
+                        } else {
+                            FilmGrid(films: page.films, openDetail: openDetail)
+                        }
+                    }
+                    switch page.state {
+                    case .ready: EmptyView()
+                    case .loading: ProgressView("正在读取影片资料")
+                    case .website:
+                        Button("前往站点完成验证") { showingSite = true }.buttonStyle(.glass)
+                    case .error(let message):
+                        Text(message).font(.subheadline).foregroundStyle(.secondary)
+                        Button("重新读取资料", action: page.open).buttonStyle(.glass)
+                    }
+                }.padding(16)
+            }.frame(maxWidth: 800)
         }
-        .navigationTitle("影片详情")
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("影片详情").navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
+        .onAppear { page.activate() }
+        .onDisappear { page.deactivate() }
+        .onChange(of: page.state) { _, state in if state == .ready { showingSite = false } }
+        .sheet(isPresented: $showingSite) {
+            NavigationStack {
+                SiteView(webView: page.webView).navigationTitle("站点验证").navigationBarTitleDisplayMode(.inline)
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { showingSite = false } } }
+            }
+        }
         .fullScreenCover(isPresented: $showingPlayer) { PlayerView(film: film).preferredColorScheme(.dark) }
+    }
+
+    private func play() {
+        previews.active.removeAll()
+        showingPlayer = true
+    }
+
+    private func metadataRow(_ title: String, links: [CatalogLink]) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(title).foregroundStyle(.secondary)
+            if links.isEmpty {
+                Text("未提供").foregroundStyle(.secondary)
+            } else {
+                DetailLinkLayout {
+                    ForEach(links) { link in
+                        Button(link.name) { openCollection(link) }
+                            .buttonStyle(.bordered).buttonBorderShape(.capsule)
+                    }
+                }
+            }
+        }.font(.subheadline)
+    }
+}
+
+/// Wrap chips to their intrinsic widths, keeping long names within the available line.
+private struct DetailLinkLayout: Layout {
+    private func positions(width: CGFloat, views: Subviews) -> (points: [CGPoint], height: CGFloat) {
+        var x: CGFloat = 0, y: CGFloat = 0, lineHeight: CGFloat = 0
+        var points: [CGPoint] = []
+        for view in views {
+            let size = view.sizeThatFits(ProposedViewSize(width: min(width, view.sizeThatFits(.unspecified).width), height: nil))
+            if x > 0 && x + size.width > width { x = 0; y += lineHeight + 6; lineHeight = 0 }
+            points.append(CGPoint(x: x, y: y))
+            x += size.width + 6
+            lineHeight = max(lineHeight, size.height)
+        }
+        return (points, y + lineHeight)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? subviews.reduce(CGFloat.zero) { $0 + $1.sizeThatFits(.unspecified).width + 6 }
+        return CGSize(width: width, height: positions(width: width, views: subviews).height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let layout = positions(width: bounds.width, views: subviews)
+        for (view, p) in zip(subviews, layout.points) {
+            let width = min(bounds.width, view.sizeThatFits(.unspecified).width)
+            view.place(at: CGPoint(x: bounds.minX + p.x, y: bounds.minY + p.y), anchor: .topLeading,
+                       proposal: ProposedViewSize(width: width, height: nil))
+        }
     }
 }

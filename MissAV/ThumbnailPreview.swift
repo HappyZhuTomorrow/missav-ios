@@ -4,7 +4,7 @@ import SwiftUI
 
 @MainActor
 final class CardPreviewSelection: ObservableObject {
-    @Published var active: UUID?
+    @Published var active: Set<UUID> = []
 }
 
 struct FilmTile: View {
@@ -16,13 +16,13 @@ struct FilmTile: View {
     @AppStorage("library.cardPreviews") private var enabled = true
     @State private var id = UUID()
 
-    private var previewing: Bool { enabled && previews.active == id }
+    private var previewing: Bool { enabled && previews.active.contains(id) }
     private var tapLabel: String { enabled && !previewing ? "预览影片" : "查看详情" }
 
     var body: some View {
         Button {
             if enabled && !previewing {
-                previews.active = id
+                previews.active.insert(id)
             } else {
                 stop()
                 openDetail(film)
@@ -48,7 +48,7 @@ struct FilmTile: View {
     }
 
     private func stop() {
-        if previews.active == id { previews.active = nil }
+        if previews.active.contains(id) { previews.active.remove(id) }
     }
 }
 

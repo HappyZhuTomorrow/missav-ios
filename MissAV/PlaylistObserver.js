@@ -94,7 +94,8 @@
   if (originalFetch) window.fetch = function(input, ...rest) {
     const result = originalFetch.call(this, input, ...rest);
     const requested = typeof input === "string" ? input : input instanceof URL ? input.href : input?.url;
-    result.then(response => seeFetch(response, requested)).catch(() => {});
+    const method = String(rest[0]?.method || input?.method || "GET").toUpperCase();
+    result.then(response => seeFetch(response, method === "GET" ? requested : response.url)).catch(() => {});
     return result;
   };
 
