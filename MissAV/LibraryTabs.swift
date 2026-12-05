@@ -18,7 +18,6 @@ struct LibraryTabs: View {
     @State private var query = ""
     @State private var submitted: SubmittedSearch?
     @State private var queryBeforeDetail: String?
-    @FocusState private var searchFocused: Bool
 
     var body: some View {
         TabView(selection: $tab) {
@@ -38,7 +37,6 @@ struct LibraryTabs: View {
                 tabPage { open in
                     FilmSearchView(catalog: catalog, query: query, submitted: submitted, search: performSearch) { film in
                         queryBeforeDetail = query
-                        searchFocused = false
                         open(film)
                     }
                     .toolbar(.visible, for: .tabBar)
@@ -49,27 +47,20 @@ struct LibraryTabs: View {
                         }
                     }
                 }
+                .searchable(text: $query, prompt: "片名或番号")
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .onSubmit(of: .search) { performSearch(query) }
             }
         }
         .tabViewStyle(.tabBarOnly)
-        .searchable(text: $query, prompt: "片名或番号")
-        .searchFocused($searchFocused)
-        .tabViewSearchActivation(.automatic)
-        .textInputAutocapitalization(.never)
-        .autocorrectionDisabled()
-        .onSubmit(of: .search) {
-            if tab == .search { performSearch(query) }
-        }
         .tabBarMinimizeBehavior(.onScrollDown)
         .environment(\.horizontalSizeClass, .compact)
         .tint(rose)
         .environmentObject(library)
         .environmentObject(previews)
         .onAppear { catalog.activate() }
-        .onChange(of: tab) {
-            previews.active.removeAll()
-            if tab != .search { searchFocused = false }
-        }
+        .onChange(of: tab) { previews.active.removeAll() }
         .onChange(of: query) { _, value in
             if queryBeforeDetail == nil && value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 submitted = nil
@@ -83,7 +74,6 @@ struct LibraryTabs: View {
         query = keyword
         submitted = SubmittedSearch(keyword: keyword, results: Catalog(url: catalog.searchURL(for: keyword)))
         library.recordSearch(keyword)
-        searchFocused = false
     }
 
     private func tabPage<Content: View>(@ViewBuilder _ content: @escaping (@escaping (Film) -> Void) -> Content) -> some View {
