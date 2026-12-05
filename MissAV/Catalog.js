@@ -24,10 +24,52 @@
     const u = url(a?.getAttribute("href"));
     return onSite(u) ? u : null;
   };
-  function page(direction) {
-    const a = document.querySelector('link[rel="' + direction + '"], a[rel="' + direction + '"]') ||
-      links.find(a => (direction === "next" ? /下一[页頁]|next page/i : /上一[页頁]|previous page/i).test(a.getAttribute("aria-label") || compact(a.textContent)));
-    return local(a)?.href;
+  function nextPage() {
+    const candidates = [...document.querySelectorAll('link[rel~="next"], a[rel~="next"]'),
+      ...links.filter(a => /下一[页頁]|next page|^next$|次のページ/i.test(a.getAttribute("aria-label") || a.title || compact(a.textContent)))];
+    const current = new URL(location.href);
+    current.hash = "";
+    const currentNumber = Number(current.searchParams.get("page") || 1);
+    const numbered = links.find(a => {
+      const u = local(a);
+      return /^\d+$/.test(compact(a.textContent)) && u?.pathname === current.pathname &&
+        Number(u.searchParams.get("page")) === currentNumber + 1 && Number(compact(a.textContent)) === currentNumber + 1;
+    });
+    if (numbered) candidates.push(numbered);
+    for (const a of candidates) {
+      const u = local(a);
+      if (!u || a.getAttribute("aria-disabled") === "true") continue;
+      u.hash = "";
+      if (u.href !== current.href) return u.href;
+    }
+    return null;
+  }
+  function actorPortrait(card) {
+    function imageURL(value) {
+      const u = url(value);
+      return u && !u.username && !u.password && (u.protocol === "https:" || u.origin === location.origin) ? u.href : null;
+    }
+    const img = card.querySelector("img");
+    const picture = card.querySelector("picture source");
+    for (const value of [img?.dataset.src, img?.dataset.original, img?.dataset.lazySrc,
+      img?.dataset.srcset?.split(",")[0]?.trim().split(/\s/)[0],
+      picture?.getAttribute("data-srcset")?.split(",")[0]?.trim().split(/\s/)[0],
+      img?.currentSrc, img?.getAttribute("srcset")?.split(",")[0]?.trim().split(/\s/)[0],
+      picture?.getAttribute("srcset")?.split(",")[0]?.trim().split(/\s/)[0], img?.getAttribute("src")]) {
+      const result = imageURL(value);
+      if (result) return result;
+    }
+    for (const el of [card, ...card.querySelectorAll("[style],[data-bg],[data-bgset],[data-background-image],[data-background],[class*='bg-'],[class*='lazy']")]) {
+      const css = el.style.backgroundImage || getComputedStyle(el).backgroundImage;
+      for (const value of [el.dataset.bg, el.dataset.backgroundImage, el.dataset.background,
+        el.dataset.bgset?.split(",")[0]?.trim().split(/\s+/)[0], css]) {
+        if (!value || value === "none") continue;
+        const wrapped = value.match(/url\(\s*(?:"([^"]+)"|'([^']+)'|([^)]*?))\s*\)/i);
+        const result = imageURL(wrapped ? wrapped[1] || wrapped[2] || wrapped[3] : value === css ? null : value);
+        if (result) return result;
+      }
+    }
+    return null;
   }
   if (mode === "actors" || mode === "tags") {
     const path = mode === "actors" ? /\/(?:actresses|actors|performers)\/[^/]+\/?$/i : /\/(?:genres|tags|categories)\/[^/]+\/?$/i;
@@ -38,17 +80,46 @@
       if (!u || !path.test(u.pathname)) continue;
       const name = compact(a.textContent).replace(/\s*\d[\d,.]*\s*(?:[条條部]\s*)?(?:影片|作品|videos?|movies?).*$/i, "").trim()
         || compact(a.querySelector("img")?.alt || a.title);
-      if (!name || name.length > 100 || entries.has(u.href)) continue;
-      entries.set(u.href, {name, url: u.href});
+      u.hash = "";
+      const entry = entries.get(u.href) || {name: "", url: u.href, portrait: null};
+      if (!entry.name && name && name.length <= 100) entry.name = name;
+      if (mode === "actors" && !entry.portrait) {
+        entry.portrait = actorPortrait(a);
+        const row = a.closest("li,article,figure,[data-actress-id]") || a.parentElement;
+        if (!entry.portrait && row && [...row.querySelectorAll("a[href]")].every(link => {
+          const other = local(link);
+          return !other || !path.test(other.pathname) || other.pathname === u.pathname;
+        })) entry.portrait = actorPortrait(row);
+      }
+      entries.set(u.href, entry);
     }
     const empty = /暂无数据|暫無資料|没有结果|沒有結果|no results/i.test(root.innerText);
-    return JSON.stringify({films: [], directory: [...entries.values()], empty, next: page("next"), previous: page("prev")});
+    return JSON.stringify({films: [], directory: [...entries.values()].filter(e => e.name), empty, next: nextPage()});
   }
-  const recommended = new Map(), releases = new Map(), recent = new Map();
-  const homeHeadings = mode === "home" ? headings.filter(h =>
-    !h.closest(".thumbnail, article, [data-video-id], nav, footer") &&
-    !/载入中|載入中|loading/i.test(h.textContent) &&
-    (h.matches("h2,[aria-level='2']") || !root.querySelector("h2"))) : [];
+  const follows = (el, after) => !!(after.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+  let inRecommendations = () => false;
+  let recommendationHeading, moreControl, recommendationBusy = false;
+  if (mode === "home" || mode === "advanceRecommendations") {
+    recommendationHeading = headings.find(h => /推荐给你|推薦給你|为你推荐|為你推薦|recommended for you|あなたへのおすすめ/i.test(compact(h.textContent)));
+    if (recommendationHeading) {
+      // Keep the next heading, even when it is a loading placeholder. Other sections have identically named buttons.
+      const level = h => Number(h.getAttribute("aria-level") || h.tagName.slice(1)) || 2;
+      const end = headings.find(h => follows(h, recommendationHeading) && level(h) <= level(recommendationHeading) &&
+        !h.closest("article,.thumbnail,[data-video-id]"));
+      inRecommendations = el => follows(el, recommendationHeading) && (!end || follows(end, el));
+      const moreLabel = /^(?:[载載]入更多|加[载載]更多|显示更多|顯示更多|load more|show more|もっと見る)$/i;
+      moreControl = [...document.querySelectorAll('a,button,[role=button]')].find(el => inRecommendations(el) &&
+        visible(el) && (moreLabel.test(compact(el.textContent)) || moreLabel.test(compact(el.getAttribute("aria-label")))));
+      recommendationBusy = !!moreControl?.matches(':disabled,[aria-disabled=true],[aria-busy=true]') ||
+        [...root.querySelectorAll('[aria-busy=true],[role=progressbar],.animate-spin')].some(el => inRecommendations(el) && visible(el));
+    }
+    if (mode === "advanceRecommendations") {
+      if (!moreControl || recommendationBusy) return "waiting";
+      moreControl.scrollIntoView({block: "center"});
+      moreControl.click();
+      return "clicked";
+    }
+  }
   const taxonomy = /\/(actress(?:es)?|actors?|performers?|genres?|tags?|categor(?:y|ies))\/[^/]+\/?$/i;
   const relatedMarker = '[id*="related" i], [class~="related"], [class*="related-video" i], [data-section="related"], [aria-labelledby*="related" i]';
   const relates = /(?:相[关關]|相似|類似|类似|推荐|推薦|関連|おすすめ).{0,8}(?:影片|视频|視頻|内容|內容|作品|動画)|猜你喜[欢歡]|(?:你|您)可能(?:也)?[喜愛爱]|related|similar (?:videos|movies)|recommendations|you (?:may|might) also like|おすすめ動画|관련\s*영상/i;
@@ -56,7 +127,6 @@
     const label = compact(h.textContent);
     return label.length < 65 && relates.test(label);
   }) : [];
-  const follows = (el, after) => !!(after.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
   function isRelatedCard(el) {
     if (el.closest(relatedMarker)) return true;
     return relatedHeadings.some(h => {
@@ -88,6 +158,7 @@
     return null;
   }
   for (const img of document.querySelectorAll("img")) {
+    if (mode === "home" && !inRecommendations(img)) continue;
     const tile = img.closest(".thumbnail, article, [data-video-id]");
     const link = img.closest("a[href]") || tile?.querySelector("a[href]");
     const page = url(link?.getAttribute("href"));
@@ -112,15 +183,6 @@
       url: page.href, title, cover: image?.href || null, preview: previewURL(tile || link), duration, group: group || "首页影片"
     };
     if (!items.has(page.href)) items.set(page.href, film);
-    if (mode === "home") {
-      const section = homeHeadings.filter(h => follows(link, h)).at(-1);
-      const label = compact(section?.textContent || group);
-      let bucket;
-      if (/精[选選]|推荐|推薦|おすすめ|recommended|featured|picks for you/i.test(label)) bucket = recommended;
-      else if (/(?:最[近新]|近期|刚刚|剛剛|本[日周週])更新|recent(?:ly)?\s*updated?|latest updates?|最近の更新/i.test(label)) bucket = recent;
-      else if (/新作上市|新作发行|新作發行|new releases?|recent releases?/i.test(label)) bucket = releases;
-      if (bucket && !bucket.has(page.href)) bucket.set(page.href, film);
-    }
   }
   if (detailPage) {
     const actors = new Map(), tags = new Map();
@@ -160,8 +222,8 @@
   const main = document.querySelector("main") || document.body;
   const empty = !items.size && (isSearch || taxonomy.test(location.pathname)) &&
     /没有.{0,10}(?:结果|影片)|沒有.{0,10}(?:結果|影片)|未找到|找不到|无搜索结果|no (?:videos?|results?)|0 (?:results|videos)/i.test(main.innerText);
-  const home = mode === "home" ? {featured: [...(recommended.size ? recommended : releases).values()].slice(0, 5),
-    recent: [...recent.values()], hasRecommendations: recommended.size > 0} : undefined;
-  return JSON.stringify({films: [...items.values()], home, feeds: [...feeds.values()], empty, next: page("next"),
-    previous: page("prev"), searchAction: hasSearch ? action.href : null, searchField: hasSearch ? input.name : null});
+  if (recommendationHeading && !items.size) recommendationHeading.scrollIntoView({block: "start"});
+  const home = mode === "home" ? {found: !!recommendationHeading, more: !!moreControl, busy: recommendationBusy} : undefined;
+  return JSON.stringify({films: [...items.values()], home, feeds: [...feeds.values()], empty, next: nextPage(),
+    searchAction: hasSearch ? action.href : null, searchField: hasSearch ? input.name : null});
 })

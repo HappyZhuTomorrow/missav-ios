@@ -117,11 +117,18 @@ struct CatalogSurface<Content: View>: View {
 
     var body: some View {
         ZStack {
+            if catalog.isRecommendationFeed && catalog.continuation != .verify {
+                SiteView(webView: catalog.webView)
+                    .opacity(catalog.state == .website ? 1 : 0.01)
+                    .allowsHitTesting(catalog.state == .website)
+                    .accessibilityHidden(catalog.state != .website)
+            }
             switch catalog.state {
             case .ready: content().frame(maxWidth: .infinity, maxHeight: .infinity).background(ink)
             case .loading: ink.overlay { ProgressView(loadingLabel) }
             case .error(let message): LoadError(message: message, retry: catalog.open)
-            case .website: SiteView(webView: catalog.webView)
+            case .website:
+                if !catalog.isRecommendationFeed { SiteView(webView: catalog.webView) }
             }
         }
     }
@@ -138,13 +145,13 @@ private struct RemoteListing: View {
 
     var body: some View {
         CatalogSurface(catalog: catalog) {
-            if catalog.films.isEmpty {
+            if catalog.films.isEmpty && catalog.cursor == nil {
                 ContentUnavailableView("没有找到影片", systemImage: "magnifyingglass", description: Text("试试其他片名或番号。"))
             } else {
                 ScrollView {
                     VStack(spacing: 22) {
                         FilmGrid(films: catalog.films, openDetail: openDetail)
-                        CatalogPagination(catalog: catalog)
+                        CatalogContinuation(catalog: catalog)
                     }.padding(18).frame(maxWidth: 1040)
                 }
             }
@@ -154,19 +161,42 @@ private struct RemoteListing: View {
     }
 }
 
-private struct CatalogPagination: View {
+struct CatalogContinuation: View {
     @ObservedObject var catalog: Catalog
+    @State private var showingSite = false
 
     var body: some View {
-        if catalog.previousPage != nil || catalog.nextPage != nil {
-            HStack(spacing: 18) {
-                if let previous = catalog.previousPage {
-                    Button("上一页") { catalog.navigate(to: previous) }
+        if let cursor = catalog.cursor {
+            Group {
+                switch catalog.continuation {
+                case .idle:
+                    Color.clear.frame(height: 36).accessibilityHidden(true)
+                        .onScrollVisibilityChange(threshold: 0.05) { visible in
+                            if visible { catalog.activate(); catalog.loadMore() }
+                        }
+                        .id(cursor)
+                case .loading:
+                    ProgressView("正在载入更多").frame(minHeight: 44)
+                case .failed(let message):
+                    VStack(spacing: 6) {
+                        Text(message).font(.footnote).foregroundStyle(.secondary)
+                        Button("重试", action: { catalog.loadMore(retrying: true) }).buttonStyle(.glass)
+                    }
+                case .verify:
+                    Button("完成站点验证以继续浏览") { showingSite = true }.buttonStyle(.glass)
                 }
-                if let next = catalog.nextPage {
-                    Button("下一页") { catalog.navigate(to: next) }
+            }
+            .frame(maxWidth: .infinity)
+            .onChange(of: catalog.continuation) { _, status in
+                if status != .verify { showingSite = false }
+            }
+            .sheet(isPresented: $showingSite) {
+                NavigationStack {
+                    SiteView(webView: catalog.webView)
+                        .navigationTitle("站点验证").navigationBarTitleDisplayMode(.inline)
+                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { showingSite = false } } }
                 }
-            }.buttonStyle(.glass)
+            }
         }
     }
 }
@@ -176,6 +206,11 @@ private struct DiscoverView: View {
 
     var body: some View {
         List {
+            Section {
+                NavigationLink(value: LibraryRoute.collection(catalog.link(to: .recent))) {
+                    Label("最近更新", systemImage: "clock.arrow.circlepath")
+                }
+            }
             Section("热门榜单") {
                 chart(.today, icon: "flame")
                 chart(.week, icon: "calendar")
@@ -214,8 +249,23 @@ private struct DirectoryListing: View {
 
     var body: some View {
         CatalogSurface(catalog: catalog, loadingLabel: "正在读取" + link.name + "目录") {
-            if catalog.directory.isEmpty {
+            if catalog.directory.isEmpty && catalog.cursor == nil {
                 ContentUnavailableView("暂无" + link.name, systemImage: page == .actors ? "person.2" : "tag")
+            } else if page == .actors {
+                ScrollView {
+                    VStack(spacing: 14) {
+                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 18) {
+                            ForEach(catalog.directory) { actor in
+                                NavigationLink(value: LibraryRoute.collection(actor)) {
+                                    ActorCard(actor: actor)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(actor.name)
+                            }
+                        }
+                        CatalogContinuation(catalog: catalog)
+                    }.padding(16).frame(maxWidth: 820)
+                }
             } else {
                 List {
                     ForEach(catalog.directory) { entry in
@@ -223,9 +273,8 @@ private struct DirectoryListing: View {
                             Text(entry.name)
                         }
                     }
-                    if catalog.previousPage != nil || catalog.nextPage != nil {
-                        CatalogPagination(catalog: catalog)
-                            .frame(maxWidth: .infinity)
+                    if catalog.cursor != nil {
+                        CatalogContinuation(catalog: catalog)
                             .listRowBackground(Color.clear)
                     }
                 }.scrollContentBackground(.hidden)
@@ -235,6 +284,31 @@ private struct DirectoryListing: View {
         .toolbar(.hidden, for: .tabBar)
         .onAppear { catalog.activate() }
         .onDisappear { catalog.deactivate() }
+    }
+}
+
+private struct ActorCard: View {
+    let actor: CatalogLink
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Color.secondary.opacity(0.12)
+                .aspectRatio(4.0 / 5, contentMode: .fit)
+                .overlay {
+                    AsyncImage(url: actor.portrait) { phase in
+                        if let photo = phase.image {
+                            photo.resizable().scaledToFill()
+                        } else {
+                            Image(systemName: "person.crop.square")
+                                .font(.largeTitle).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .clipShape(.rect(cornerRadius: 13))
+                .accessibilityHidden(true)
+            Text(actor.name).font(.subheadline.weight(.semibold)).lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }.contentShape(.rect)
     }
 }
 

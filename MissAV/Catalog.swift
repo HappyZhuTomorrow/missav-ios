@@ -18,6 +18,7 @@ struct Film: Identifiable, Hashable, Codable {
 struct CatalogLink: Decodable, Hashable, Identifiable {
     let name: String
     let url: URL
+    var portrait: URL? = nil
     var id: URL { url }
 }
 
@@ -50,22 +51,21 @@ enum BrowseChannel: String, Hashable {
     }
 }
 
-struct HomeSections: Decodable {
-    var featured: [Film] = []
-    var recent: [Film] = []
-    var hasRecommendations = false
+private struct Recommendations: Decodable {
+    let found: Bool
+    let more: Bool
+    let busy: Bool
 }
 
 private struct Listing: Decodable {
     let films: [Film]
     let detail: FilmMetadata?
-    let home: HomeSections?
+    let home: Recommendations?
     let directory: [CatalogLink]?
     let feeds: [CatalogLink]?
     let empty: Bool?
     let gate: Bool?
     let next: URL?
-    let previous: URL?
     let searchAction: URL?
     let searchField: String?
 }
@@ -73,17 +73,21 @@ private struct Listing: Decodable {
 @MainActor
 final class Catalog: WebSession, ObservableObject {
     enum State: Equatable { case loading, ready, website, error(String) }
+    enum Continuation: Equatable { case idle, loading, verify, failed(String) }
+    enum Cursor: Hashable { case link(URL), recommendations }
     @Published private(set) var state: State = .loading
     @Published private(set) var films: [Film] = []
     @Published private(set) var metadata: FilmMetadata?
-    @Published private(set) var home = HomeSections()
     @Published private(set) var directory: [CatalogLink] = []
     private var feeds: [CatalogLink] = []
-    @Published private(set) var nextPage: URL?
-    @Published private(set) var previousPage: URL?
+    @Published private(set) var cursor: Cursor?
+    @Published private(set) var continuation: Continuation = .idle
+    private var pendingPage: Cursor?
+    private var completedPages: Set<URL> = []
+    private var filmKeys: Set<String> = []
+    private var directoryKeys: Set<String> = []
     private var action: URL?
     private var field: String?
-    private var requestedURL: URL
     private let page: CatalogPage
     private var reading: Task<Void, Never>?
     private var active = false
@@ -92,13 +96,14 @@ final class Catalog: WebSession, ObservableObject {
 
     init(url: URL = Site.home, page: CatalogPage = .listing) {
         self.page = page
-        requestedURL = url
         super.init(entry: url)
-        if page == .detail {
+        if page == .detail || page == .actors || page == .home {
             webView.frame.size = CGSize(width: 390, height: 780)
             webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
         }
     }
+
+    var isRecommendationFeed: Bool { page == .home }
 
     func link(to channel: BrowseChannel) -> CatalogLink {
         let siteURL = feeds.first { $0.url.lastPathComponent == channel.rawValue }?.url
@@ -116,27 +121,47 @@ final class Catalog: WebSession, ObservableObject {
         return base.appending(component: "search").appending(component: query)
     }
 
-    func navigate(to url: URL) {
-        guard Site.allows(url) else { return }
-        requestedURL = url
-        open()
+    func loadMore(retrying: Bool = false) {
+        guard active, state == .ready, pendingPage == nil, let cursor,
+              continuation == .idle || retrying else { return }
+        reading?.cancel()
+        pendingPage = cursor
+        continuation = .loading
+        switch cursor {
+        case .link(let url): webView.load(URLRequest(url: url))
+        case .recommendations: readPage(advanceRecommendations: true)
+        }
     }
 
     override func open() {
-        state = .loading
-        webView.load(URLRequest(url: requestedURL))
+        openFirstPage(cachePolicy: .useProtocolCachePolicy)
     }
 
     func refresh() {
         guard state != .loading else { return }
+        openFirstPage(cachePolicy: .reloadIgnoringLocalCacheData)
+    }
+
+    private func openFirstPage(cachePolicy: URLRequest.CachePolicy) {
+        reading?.cancel()
+        pendingPage = nil
+        cursor = nil
+        completedPages.removeAll()
+        filmKeys.removeAll()
+        directoryKeys.removeAll()
+        films.removeAll()
+        directory.removeAll()
+        continuation = .idle
         state = .loading
-        webView.load(URLRequest(url: requestedURL, cachePolicy: .reloadIgnoringLocalCacheData))
+        webView.load(URLRequest(url: entry, cachePolicy: cachePolicy))
     }
 
     func activate() {
         guard !active else { return }
         active = true
-        if webView.url == nil { open() }
+        if pendingPage != nil {
+            if !webView.isLoading { loaded() }
+        } else if webView.url == nil && state != .ready { open() }
         else if !webView.isLoading && (state != .ready || (page == .detail && films.isEmpty)) { loaded() }
     }
 
@@ -147,26 +172,78 @@ final class Catalog: WebSession, ObservableObject {
 
     override func began() {
         reading?.cancel()
-        state = .loading
+        if pendingPage == nil { state = .loading }
     }
 
     override func failed(_ description: String) {
         reading?.cancel()
-        state = .error(description)
+        if pendingPage != nil {
+            pendingPage = nil
+            continuation = .failed(description)
+        } else { state = .error(description) }
     }
 
     override func loaded() {
+        readPage(advanceRecommendations: false)
+    }
+
+    private func readPage(advanceRecommendations: Bool) {
         reading?.cancel()
         guard active else { return }
+        if state == .ready, let current = webView.url, completedPages.contains(current) {
+            if pendingPage != nil {
+                pendingPage = nil
+                cursor = nil
+                continuation = .idle
+            }
+            return
+        }
         guard let extractor else { return failed("缺少影片列表解析文件。") }
         reading = Task { [weak self] in
             var attempt = 0
+            var mayAdvance = advanceRecommendations
+            var requestedBatch = false
+            var pollsWithoutMore = 0
             while !Task.isCancelled {
                 guard let self else { return }
                 if let raw = try? await self.evaluate("(\(extractor))('\(self.page.rawValue)')") as? String,
                    let listing = try? JSONDecoder().decode(Listing.self, from: Data(raw.utf8)), !Task.isCancelled {
                     let films = listing.films.filter { Site.allows($0.url) }
-                    if self.page == .detail, let detail = listing.detail,
+                    if self.page == .home, let recommendations = listing.home {
+                        self.feeds = (listing.feeds ?? []).filter { Site.allows($0.url) }
+                        self.action = listing.searchAction.flatMap { Site.allows($0) ? $0 : nil }
+                        self.field = listing.searchField
+                        if recommendations.found && self.continuation == .verify {
+                            self.continuation = .loading
+                            mayAdvance = true
+                            requestedBatch = false
+                            attempt = 0
+                        }
+                        pollsWithoutMore = recommendations.found && !recommendations.more && !recommendations.busy ? pollsWithoutMore + 1 : 0
+                        let settled = !recommendations.busy && (recommendations.more || pollsWithoutMore >= 3)
+                        let new = settled ? films.filter { self.filmKeys.insert($0.libraryKey).inserted } : []
+                        if !new.isEmpty {
+                            self.films.append(contentsOf: new)
+                            self.cursor = recommendations.more ? .recommendations : nil
+                            self.pendingPage = nil
+                            self.continuation = .idle
+                            self.state = .ready
+                            return
+                        }
+                        if pollsWithoutMore >= 8 {
+                            self.cursor = nil
+                            self.pendingPage = nil
+                            self.continuation = .idle
+                            self.state = .ready
+                            return
+                        }
+                        if recommendations.more && !recommendations.busy && !requestedBatch &&
+                            (mayAdvance || (self.pendingPage == nil && self.films.isEmpty && attempt >= 3)) {
+                            let action = try? await self.evaluate("(\(extractor))('advanceRecommendations')") as? String
+                            guard !Task.isCancelled else { return }
+                            requestedBatch = action == "clicked"
+                        }
+                    } else if self.page == .detail, let detail = listing.detail,
                        self.webView.url?.lastPathComponent.lowercased() == self.entry.lastPathComponent.lowercased() {
                         self.metadata = FilmMetadata(actors: detail.actors.filter { Site.allows($0.url) },
                                                      tags: detail.tags.filter { Site.allows($0.url) })
@@ -176,33 +253,35 @@ final class Catalog: WebSession, ObservableObject {
                     } else if self.page == .actors || self.page == .tags {
                         let entries = (listing.directory ?? []).filter { Site.allows($0.url) }
                         if !entries.isEmpty || listing.empty == true {
-                            self.directory = entries
-                            self.setPagination(listing)
+                            self.receive(listing, films: [], entries: entries)
                             self.state = .ready
                             return
                         }
-                    } else if self.page != .detail && (!films.isEmpty || listing.empty == true) {
-                        self.films = films
-                        self.feeds = (listing.feeds ?? []).filter { Site.allows($0.url) }
-                        self.action = listing.searchAction.flatMap { Site.allows($0) ? $0 : nil }
-                        self.field = listing.searchField
-                        self.setPagination(listing)
-                        if var sections = listing.home {
-                            sections.featured = sections.featured.filter { Site.allows($0.url) }
-                            sections.recent = sections.recent.filter { Site.allows($0.url) }
-                            self.home = sections
-                        }
+                    } else if self.page == .listing && (!films.isEmpty || listing.empty == true) {
+                        self.receive(listing, films: films, entries: [])
                         self.state = .ready
-                        if self.page != .home || attempt >= 5 || (self.home.hasRecommendations && !self.home.recent.isEmpty) { return }
+                        return
                     }
-                    if listing.gate == true { self.state = .website }
+                    if listing.gate == true {
+                        if self.pendingPage != nil { self.continuation = .verify }
+                        else { self.state = .website }
+                    }
                 }
                 guard !Task.isCancelled else { return }
                 attempt += 1
-                if self.page == .detail || self.page == .actors || self.page == .tags {
+                if self.pendingPage != nil {
+                    if attempt >= 16 && self.continuation != .verify {
+                        self.failed("未能读取更多内容。")
+                        return
+                    }
+                } else if self.page != .listing {
                     if attempt >= 9 && self.state != .website {
                         if self.state != .ready {
-                            self.state = .error(self.page == .detail ? "暂时无法读取这部影片的详细资料。" : "暂时无法读取站点目录。")
+                            switch self.page {
+                            case .home: self.state = .error("暂时无法读取站点的「推荐给你」。")
+                            case .detail: self.state = .error("暂时无法读取这部影片的详细资料。")
+                            default: self.state = .error("暂时无法读取站点目录。")
+                            }
                         }
                         return
                     }
@@ -212,8 +291,26 @@ final class Catalog: WebSession, ObservableObject {
         }
     }
 
-    private func setPagination(_ listing: Listing) {
-        nextPage = listing.next.flatMap { Site.allows($0) ? $0 : nil }
-        previousPage = listing.previous.flatMap { Site.allows($0) ? $0 : nil }
+    private func receive(_ listing: Listing, films incomingFilms: [Film], entries incomingEntries: [CatalogLink]) {
+        let appending = pendingPage != nil
+        if !appending {
+            filmKeys.removeAll()
+            directoryKeys.removeAll()
+        }
+        let newFilms = incomingFilms.filter { filmKeys.insert($0.libraryKey).inserted }
+        let newEntries = incomingEntries.filter { directoryKeys.insert($0.url.pathComponents.suffix(2).joined(separator: "/")).inserted }
+        if appending {
+            if !newFilms.isEmpty { films.append(contentsOf: newFilms) }
+            if !newEntries.isEmpty { directory.append(contentsOf: newEntries) }
+        } else {
+            films = newFilms
+            directory = newEntries
+        }
+        if case .link(let url) = pendingPage { completedPages.insert(url) }
+        else { completedPages.insert(entry) }
+        if let url = webView.url { completedPages.insert(url) }
+        cursor = listing.next.flatMap { Site.allows($0) && !completedPages.contains($0) ? .link($0) : nil }
+        pendingPage = nil
+        continuation = .idle
     }
 }
