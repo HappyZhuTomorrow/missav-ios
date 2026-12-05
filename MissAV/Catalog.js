@@ -1,4 +1,4 @@
-(mode => {
+((mode, titleHint = "") => {
   const detailPage = mode === "detail";
   const visible = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
   const gates = document.querySelectorAll('dialog[open], [role="dialog"], .fixed.inset-0, #challenge-running');
@@ -157,6 +157,41 @@
     }
     return null;
   }
+  const pathKey = u => u.pathname.replace(/^\/dm\d+(?=\/)/i, "").replace(/\/$/, "");
+  const filmLinks = new Map();
+  for (const anchor of links) {
+    const target = local(anchor);
+    if (!target) continue;
+    const key = pathKey(target);
+    if (!filmLinks.has(key)) filmLinks.set(key, []);
+    filmLinks.get(key).push(anchor);
+  }
+
+  const badge = /^(?:中文字幕|中文配音|中字|[无無][码碼](?:流出|破解)?|破[坏壞]版?|破解(?:流出)?|流出|[无無]修正|有[码碼]|[独獨]家|高清|4K|VR)$/i;
+  const clock = /^\d{1,3}:\d{2}(?::\d{2})?$/;
+  function filmTitle(code, candidates) {
+    const badges = new Set();
+    let name = "";
+    for (const candidate of candidates) {
+      let value = compact(candidate);
+      // Keep labels already present in a caption without repeating them in the title.
+      while (value) {
+        const prefix = value.match(/^(?:【([^】]+)】|\[([^\]]+)\])\s*/);
+        const label = compact(prefix?.[1] || prefix?.[2]);
+        if (!badge.test(label)) break;
+        badges.add(label);
+        value = value.slice(prefix[0].length);
+      }
+      if (!value) continue;
+      const tokens = value.split(/[\s｜|、,，/]+/).filter(Boolean);
+      if (tokens.every(t => badge.test(t) || clock.test(t))) {
+        for (const t of tokens) if (badge.test(t)) badges.add(t);
+        continue;
+      }
+      if (!name && value.toUpperCase() !== code && !/^(?:影片|封面|播放|poster|thumbnail|play)$/i.test(value)) name = value;
+    }
+    return [...badges].map(label => "【" + label + "】").join("") + (name || code);
+  }
   for (const img of document.querySelectorAll("img")) {
     if (mode === "home" && !inRecommendations(img)) continue;
     const tile = img.closest(".thumbnail, article, [data-video-id]");
@@ -168,11 +203,14 @@
     if (!tile && !/^(?=.*\d)[a-z\d]+(?:[-_][a-z\d]+)+$/i.test(slug)) continue;
     const container = tile?.parentElement || link.parentElement?.parentElement;
     if (!container || taxonomy.test(page.pathname) || /\/(makers|series|labels|directors|search)(\/|$)/i.test(page.pathname)) continue;
-    const sibling = [...container.querySelectorAll("a[href]")].find(a =>
-      !a.querySelector("img") && url(a.getAttribute("href"))?.pathname === page.pathname && compact(a.textContent).length > 0 &&
-      !/^\d{1,3}:\d{2}(:\d{2})?$/.test(compact(a.textContent)));
-    const title = compact(sibling?.textContent || link.title || img.alt || link.getAttribute("aria-label"));
-    if (!title) continue;
+    const anchors = filmLinks.get(pathKey(page)) || [];
+    const captions = anchors.filter(a => !a.querySelector("img") && !a.closest(".thumbnail"));
+    const title = filmTitle(slug.toUpperCase(), [
+      ...captions.map(a => a.textContent), ...captions.map(a => a.title),
+      img.alt, ...anchors.map(a => a.title), ...anchors.map(a => a.getAttribute("aria-label")),
+      ...anchors.filter(a => !a.querySelector("img")).map(a => a.textContent),
+      ...[...(tile || link).querySelectorAll("span")].filter(el => badge.test(compact(el.textContent))).map(el => el.textContent)
+    ]);
     page.hash = "";
     const image = url(img.dataset.src || img.dataset.original || img.dataset.lazySrc ||
       img.dataset.srcset?.split(",")[0]?.trim().split(/\s/)[0] || img.currentSrc || img.getAttribute("src"));
@@ -204,8 +242,11 @@
     }
     const recognized = actors.size || tags.size || items.size || root.querySelector("video, #player, [data-player], .plyr") ||
       (root.querySelector("h1") && document.querySelector('meta[property="og:type"][content^="video"]'));
+    const code = location.pathname.split("/").filter(Boolean).pop()?.toUpperCase() || "";
+    const title = filmTitle(code, [titleHint, root.querySelector("h1")?.textContent,
+      document.querySelector('meta[property="og:title"]')?.content]);
     return JSON.stringify({films: [...items.values()], detail: recognized ?
-      {actors: [...actors.values()], tags: [...tags.values()]} : null});
+      {title, actors: [...actors.values()], tags: [...tags.values()]} : null});
   }
   const feeds = new Map();
   for (const a of links) {

@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct FilmDetail: View {
-    let film: Film
+    private let original: Film
     let openDetail: (Film) -> Void
     let openCollection: (CatalogLink) -> Void
     @StateObject private var page: Catalog
@@ -10,11 +10,17 @@ struct FilmDetail: View {
     @State private var showingPlayer = false
     @State private var showingSite = false
 
+    private var film: Film {
+        var result = original
+        if let title = page.metadata?.title { result.title = title }
+        return result
+    }
+
     init(film: Film, openDetail: @escaping (Film) -> Void, openCollection: @escaping (CatalogLink) -> Void) {
-        self.film = film
+        self.original = film
         self.openDetail = openDetail
         self.openCollection = openCollection
-        _page = StateObject(wrappedValue: Catalog(url: film.url, page: .detail))
+        _page = StateObject(wrappedValue: Catalog(url: film.url, page: .detail, titleHint: film.title))
     }
 
     var body: some View {
@@ -78,6 +84,7 @@ struct FilmDetail: View {
         .onAppear { page.activate() }
         .onDisappear { page.deactivate() }
         .onChange(of: page.state) { _, state in if state == .ready { showingSite = false } }
+        .onChange(of: page.metadata?.title) { _, _ in library.updateTitles(from: [film] + page.films) }
         .sheet(isPresented: $showingSite) {
             NavigationStack {
                 SiteView(webView: page.webView).navigationTitle("站点验证").navigationBarTitleDisplayMode(.inline)

@@ -1,8 +1,8 @@
 import Foundation
 import Combine
 
-struct WatchEntry: Codable, Identifiable {
-    let film: Film
+struct WatchEntry: Codable, Identifiable, Equatable {
+    var film: Film
     let seconds: Double
     let duration: Double
     let date: Date
@@ -49,6 +49,31 @@ final class FilmLibrary: ObservableObject {
     func clearHistory() {
         history = []
         persist(history, key: "library.history")
+    }
+
+    func updateTitles(from films: [Film]) {
+        guard !films.isEmpty, !favorites.isEmpty || !history.isEmpty else { return }
+        let titles = Dictionary(films.map { ($0.libraryKey, $0.title) }, uniquingKeysWith: { first, _ in first })
+        func updated(_ film: Film) -> Film {
+            guard let title = titles[film.libraryKey] else { return film }
+            var result = film
+            result.title = title
+            return result
+        }
+        let saved = favorites.map(updated)
+        if saved != favorites {
+            favorites = saved
+            persist(saved, key: "library.favorites")
+        }
+        let watched = history.map { entry in
+            var entry = entry
+            entry.film = updated(entry.film)
+            return entry
+        }
+        if watched != history {
+            history = watched
+            persist(watched, key: "library.history")
+        }
     }
 
     private func persist<T: Encodable>(_ value: T, key: String) {

@@ -112,6 +112,7 @@ struct FilmGrid: View {
 
 struct CatalogSurface<Content: View>: View {
     @ObservedObject var catalog: Catalog
+    @EnvironmentObject private var library: FilmLibrary
     var loadingLabel = "正在载入影片"
     @ViewBuilder let content: () -> Content
 
@@ -131,6 +132,7 @@ struct CatalogSurface<Content: View>: View {
                 if !catalog.isRecommendationFeed { SiteView(webView: catalog.webView) }
             }
         }
+        .onChange(of: catalog.films, initial: true) { _, films in library.updateTitles(from: films) }
     }
 }
 
@@ -291,23 +293,26 @@ private struct ActorCard: View {
     let actor: CatalogLink
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Color.secondary.opacity(0.12)
-                .aspectRatio(4.0 / 5, contentMode: .fit)
+        VStack(spacing: 8) {
+            Circle()
+                .fill(.secondary.opacity(0.12))
+                .aspectRatio(1, contentMode: .fit)
                 .overlay {
                     AsyncImage(url: actor.portrait) { phase in
                         if let photo = phase.image {
                             photo.resizable().scaledToFill()
                         } else {
-                            Image(systemName: "person.crop.square")
+                            Image(systemName: "person.fill")
                                 .font(.largeTitle).foregroundStyle(.secondary)
                         }
                     }
                 }
-                .clipShape(.rect(cornerRadius: 13))
+                .clipShape(Circle())
+                .frame(maxWidth: 160)
                 .accessibilityHidden(true)
             Text(actor.name).font(.subheadline.weight(.semibold)).lineLimit(2)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
         }.contentShape(.rect)
     }
 }

@@ -4,7 +4,7 @@ import WebKit
 
 struct Film: Identifiable, Hashable, Codable {
     let url: URL
-    let title: String
+    var title: String
     let cover: URL?
     let preview: URL?
     let duration: String?
@@ -23,6 +23,7 @@ struct CatalogLink: Decodable, Hashable, Identifiable {
 }
 
 struct FilmMetadata: Decodable {
+    let title: String?
     let actors: [CatalogLink]
     let tags: [CatalogLink]
 }
@@ -89,13 +90,15 @@ final class Catalog: WebSession, ObservableObject {
     private var action: URL?
     private var field: String?
     private let page: CatalogPage
+    private let titleHint: String
     private var reading: Task<Void, Never>?
     private var active = false
     private let extractor = Bundle.main.url(forResource: "Catalog", withExtension: "js")
         .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
 
-    init(url: URL = Site.home, page: CatalogPage = .listing) {
+    init(url: URL = Site.home, page: CatalogPage = .listing, titleHint: String = "") {
         self.page = page
+        self.titleHint = titleHint
         super.init(entry: url)
         if page == .detail || page == .actors || page == .home {
             webView.frame.size = CGSize(width: 390, height: 780)
@@ -206,7 +209,11 @@ final class Catalog: WebSession, ObservableObject {
             var pollsWithoutMore = 0
             while !Task.isCancelled {
                 guard let self else { return }
-                if let raw = try? await self.evaluate("(\(extractor))('\(self.page.rawValue)')") as? String,
+                if let raw = try? await self.webView.callAsyncJavaScript(
+                    "return (\(extractor))(mode, titleHint)",
+                    arguments: ["mode": self.page.rawValue, "titleHint": self.titleHint],
+                    in: nil, contentWorld: .defaultClient
+                ) as? String,
                    let listing = try? JSONDecoder().decode(Listing.self, from: Data(raw.utf8)), !Task.isCancelled {
                     let films = listing.films.filter { Site.allows($0.url) }
                     if self.page == .home, let recommendations = listing.home {
@@ -223,11 +230,13 @@ final class Catalog: WebSession, ObservableObject {
                         let settled = !recommendations.busy && (recommendations.more || pollsWithoutMore >= 3)
                         let new = settled ? films.filter { self.filmKeys.insert($0.libraryKey).inserted } : []
                         if !new.isEmpty {
+                            let firstBatch = self.films.isEmpty && self.pendingPage == nil
                             self.films.append(contentsOf: new)
                             self.cursor = recommendations.more ? .recommendations : nil
                             self.pendingPage = nil
                             self.continuation = .idle
                             self.state = .ready
+                            if firstBatch && recommendations.more { self.loadMore() }
                             return
                         }
                         if pollsWithoutMore >= 8 {
@@ -245,7 +254,7 @@ final class Catalog: WebSession, ObservableObject {
                         }
                     } else if self.page == .detail, let detail = listing.detail,
                        self.webView.url?.lastPathComponent.lowercased() == self.entry.lastPathComponent.lowercased() {
-                        self.metadata = FilmMetadata(actors: detail.actors.filter { Site.allows($0.url) },
+                        self.metadata = FilmMetadata(title: detail.title, actors: detail.actors.filter { Site.allows($0.url) },
                                                      tags: detail.tags.filter { Site.allows($0.url) })
                         self.films = films.filter { $0.libraryKey != self.entry.lastPathComponent.lowercased() }
                         self.state = .ready
