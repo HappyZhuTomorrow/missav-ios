@@ -10,6 +10,7 @@
     fetch("/playback-event", {method: "POST", body: message});
   }
   document.querySelector("#play").onclick = () => {
+    report("clicked");
     video.src = "/media/clip.m3u8";
     video.play().catch(e => report(e.name + ": " + e.message));
   };

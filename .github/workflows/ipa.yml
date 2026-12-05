@@ -47,7 +47,7 @@ jobs:
           xcrun simctl boot "$device" || xcrun simctl getenv "$device" HOME
           python3 Tests/fixture_server.py > "$RUNNER_TEMP/fixture.log" 2>&1 &
           server=$!
-          trap 'kill "$server" || true' EXIT
+          trap 'kill "$server" || true; tail -n 45 "$RUNNER_TEMP/fixture.log"' EXIT
           xcrun simctl bootstatus "$device" -b
           xcodebuild -quiet -project MissAV.xcodeproj -scheme MissAV -configuration Debug \
             -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \

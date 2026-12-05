@@ -54,7 +54,7 @@ struct PlayerView: View {
                 EmptyView()
             }
         }
-        .navigationTitle(session.mode == .website ? "网页播放器" : "影片")
+        .navigationTitle(session.mode == .website ? (session.webPlaying ? "网页播放中" : "网页播放器") : "影片")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {

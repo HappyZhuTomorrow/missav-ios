@@ -32,12 +32,13 @@ class WebSession: NSObject, WKNavigationDelegate {
     let webView: WKWebView
     let entry: URL
 
-    init(entry: URL) {
+    init(entry: URL, autoplay: Bool = false) {
         self.entry = entry
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
         configuration.allowsInlineMediaPlayback = true
         configuration.allowsPictureInPictureMediaPlayback = true
+        if autoplay { configuration.mediaTypesRequiringUserActionForPlayback = [] }
         webView = WKWebView(frame: .zero, configuration: configuration)
         super.init()
         webView.navigationDelegate = self

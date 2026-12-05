@@ -3,10 +3,11 @@ import SwiftUI
 import WebKit
 
 @MainActor
-final class Playback: WebSession, ObservableObject {
+final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
     enum Mode: Equatable { case loading, native, website, error(String) }
     @Published private(set) var mode: Mode = .loading
     @Published private(set) var status = "准备播放"
+    @Published private(set) var webPlaying = false
     let player = AVPlayer()
     private var resolving: Task<Void, Never>?
     private var itemObservation: NSKeyValueObservation?
@@ -14,27 +15,36 @@ final class Playback: WebSession, ObservableObject {
     private var prefersWeb = false
     private var isActive = false
 
+    private static let mainVideo = """
+    const videos = [...document.querySelectorAll('video')].filter(v =>
+      !v.closest('a[href], .thumbnail, [class*="preview"], [class*="trailer"]'));
+    const area = v => v.clientWidth * v.clientHeight;
+    const main = videos.find(v => v.matches('video#player, #player video, .plyr video, .video-js video'))
+      || videos.sort((a, b) => area(b) - area(a))[0];
+    """
+
+    init(entry: URL) { super.init(entry: entry, autoplay: true) }
     func start() {
+        guard !isActive else { return }
         isActive = true
+        webView.configuration.userContentController.add(self, contentWorld: .defaultClient, name: "mediaState")
         open()
     }
 
     override func began() {
         clearPlayer()
+        webPlaying = false
         mode = prefersWeb ? .website : .loading
     }
 
     override func loaded() {
-        guard isActive, !prefersWeb else { return }
+        guard isActive else { return }
+        if prefersWeb { attachWebPlayback(); return }
         resolving?.cancel()
         resolving = Task { [weak self] in
             let script = """
             (() => {
-              const videos = [...document.querySelectorAll('video')].filter(v =>
-                !v.closest('a[href], .thumbnail, [class*="preview"], [class*="trailer"]'));
-              const area = v => v.clientWidth * v.clientHeight;
-              const main = videos.find(v => v.matches('video#player, #player video, .plyr video, .video-js video'))
-                || videos.sort((a, b) => area(b) - area(a))[0];
+              \(Self.mainVideo)
               if (!main) return '';
               const sources = [main.currentSrc, main.src, ...Array.from(main.querySelectorAll('source'), s => s.src)];
               return sources.find(s => /^https?:/.test(s) && !/(?:preview|trailer)[.-]/i.test(s)) || '';
@@ -89,8 +99,46 @@ final class Playback: WebSession, ObservableObject {
     func showWebsite(manual: Bool = true) {
         prefersWeb = manual
         clearPlayer()
-        webView.setAllMediaPlaybackSuspended(false, completionHandler: nil)
         mode = .website
+        webView.setAllMediaPlaybackSuspended(false) { [weak self] in self?.attachWebPlayback() }
+    }
+
+    private func attachWebPlayback() {
+        guard isActive, mode == .website else { return }
+        // The tap on the native card expresses play intent. Keep the site's controls available.
+        let script = """
+        (() => {
+          const primaryVideo = () => {
+            \(Self.mainVideo)
+            return main;
+          };
+          if (!window.missavMediaObserver) {
+            let last = false;
+            const observe = e => {
+              const v = e.target;
+              if (!(v instanceof HTMLVideoElement) || v !== primaryVideo()) return;
+              const playing = !v.paused && !v.ended && v.readyState >= 2 && v.currentTime > 0.25;
+              if (playing === last) return;
+              last = playing;
+              window.webkit.messageHandlers.mediaState.postMessage(playing);
+            };
+            for (const event of ["timeupdate", "pause", "ended", "waiting"]) {
+              document.addEventListener(event, observe, true);
+            }
+            window.missavMediaObserver = true;
+          }
+          const main = primaryVideo();
+          if (!main || document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return;
+          main.scrollIntoView({block: 'center', behavior: 'instant'});
+          if (main.currentSrc || main.src || main.srcObject) main.play().catch(() => {});
+        })()
+        """
+        Task { [weak self] in _ = try? await self?.evaluate(script) }
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame, mode == .website, let playing = message.body as? Bool else { return }
+        webPlaying = playing
     }
 
     override func failed(_ description: String) {
@@ -109,6 +157,7 @@ final class Playback: WebSession, ObservableObject {
 
     func stop() {
         isActive = false
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "mediaState", contentWorld: .defaultClient)
         clearPlayer()
         webView.stopLoading()
         webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)

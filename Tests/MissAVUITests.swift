@@ -17,6 +17,7 @@ final class MissAVUITests: XCTestCase {
         XCTAssertTrue(hero.waitForExistence(timeout: 8))
 
         app.buttons["播放，网页播放测试影片"].tap()
+        XCTAssertTrue(app.navigationBars["网页播放器"].waitForExistence(timeout: 15))
         let webPlay = app.webViews.buttons["开始网页播放"]
         XCTAssertTrue(webPlay.waitForExistence(timeout: 12))
         webPlay.tap()
@@ -25,7 +26,7 @@ final class MissAVUITests: XCTestCase {
         for _ in 0..<30 {
             let (bytes, _) = try await URLSession.shared.data(from: endpoint)
             event = String(decoding: bytes, as: UTF8.self)
-            if event != "waiting" { break }
+            if event != "waiting" && event != "clicked" { break }
             try await Task.sleep(for: .milliseconds(500))
         }
         XCTAssertEqual(event, "playing", "The webpage must report an advancing media playhead.")
@@ -42,8 +43,11 @@ final class MissAVUITests: XCTestCase {
         hero.tap()
         let status = app.descendants(matching: .any).matching(identifier: "playbackStatus").firstMatch
         let playing = NSPredicate { _, _ in status.exists && status.label.contains("正在播放") }
-        let ready = XCTNSPredicateExpectation(predicate: playing, object: nil)
-        guard XCTWaiter.wait(for: [ready], timeout: 15) == .completed else {
+        let activePlayer = NSPredicate { _, _ in
+            playing.evaluate(with: nil) || app.navigationBars["网页播放中"].exists
+        }
+        let ready = XCTNSPredicateExpectation(predicate: activePlayer, object: nil)
+        guard XCTWaiter.wait(for: [ready], timeout: 25) == .completed else {
             throw XCTSkip("Live homepage opened. This film needs the website player or an interactive session.")
         }
     }
