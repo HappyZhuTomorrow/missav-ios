@@ -9,7 +9,7 @@ struct MissAVApp: App {
 
     var body: some Scene {
         WindowGroup {
-            HomeView()
+            LibraryTabs()
                 .preferredColorScheme(.dark)
         }
     }

@@ -1,12 +1,12 @@
 import SwiftUI
 
-private let ink = Color(red: 0.05, green: 0.043, blue: 0.06)
-private let rose = Color(red: 1.0, green: 0.48, blue: 0.69)
+let ink = Color(red: 0.05, green: 0.043, blue: 0.06)
+let rose = Color(red: 1.0, green: 0.48, blue: 0.69)
 
 struct HomeView: View {
-    @StateObject private var catalog = Catalog()
+    @ObservedObject var catalog: Catalog
+    let play: (Film) -> Void
     @State private var group: String?
-    @State private var path: [Film] = []
 
     private var groups: [String] {
         catalog.films.reduce(into: []) { if !$0.contains($1.group) { $0.append($1.group) } }
@@ -17,25 +17,7 @@ struct HomeView: View {
     }
 
     var body: some View {
-        NavigationStack(path: $path) {
-            ZStack {
-                SiteView(webView: catalog.webView)
-                    .opacity(catalog.state == .website ? 1 : 0)
-                    .allowsHitTesting(catalog.state == .website)
-                    .accessibilityHidden(catalog.state != .website)
-                switch catalog.state {
-                case .ready:
-                    catalogue
-                case .loading:
-                    ink.ignoresSafeArea()
-                    ProgressView("正在载入首页")
-                case .error(let message):
-                    ink.ignoresSafeArea()
-                    LoadError(message: message, retry: catalog.open)
-                case .website:
-                    EmptyView()
-                }
-            }
+        CatalogSurface(catalog: catalog) { catalogue }
             .navigationTitle("首页")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -60,11 +42,6 @@ struct HomeView: View {
                     .accessibilityLabel("首页选项")
                 }
             }
-            .navigationDestination(for: Film.self) { PlayerView(film: $0) }
-            .onAppear { catalog.activate() }
-            .onDisappear { catalog.deactivate() }
-        }
-        .tint(rose)
     }
 
     private var catalogue: some View {
@@ -75,10 +52,11 @@ struct HomeView: View {
                         Text(selection ?? "首页精选")
                             .font(.largeTitle.bold())
                             .accessibilityAddTraits(.isHeader)
-                        Button { path.append(first) } label: { HeroCard(film: first) }
+                        Button { play(first) } label: { HeroCard(film: first) }
                             .buttonStyle(.plain)
                             .accessibilityLabel("播放，" + first.title)
                             .accessibilityIdentifier("hero")
+                            .contextMenu { FavoriteAction(film: first) }
                     }
                     if visibleFilms.count > 1 {
                         HStack(alignment: .firstTextBaseline) {
@@ -88,14 +66,7 @@ struct HomeView: View {
                                 .foregroundStyle(.secondary)
                         }
                         .accessibilityAddTraits(.isHeader)
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 148, maximum: 330), spacing: 14)],
-                                  alignment: .leading, spacing: 22) {
-                            ForEach(visibleFilms.dropFirst()) { film in
-                                Button { path.append(film) } label: { FilmCard(film: film) }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel("播放，" + film.title)
-                            }
-                        }
+                        FilmGrid(films: Array(visibleFilms.dropFirst()), play: play)
                     }
                 }
             }
@@ -158,7 +129,7 @@ private struct HeroCard: View {
     }
 }
 
-private struct FilmCard: View {
+struct FilmCard: View {
     let film: Film
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {

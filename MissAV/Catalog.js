@@ -1,7 +1,9 @@
 (() => {
   const visible = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
   const gates = document.querySelectorAll('dialog[open], [role="dialog"], .fixed.inset-0, #challenge-running');
-  if ([...gates].some(el => visible(el) && /18|age|年龄|年齡|verify|验证|驗證/i.test(el.textContent))) return "[]";
+  if (document.querySelector("#challenge-stage") ||
+      [...gates].some(el => visible(el) && /18|age|年龄|年齡|verify|验证|驗證/i.test(el.textContent)))
+    return JSON.stringify({films: [], gate: true});
 
   function url(value) {
     if (!value) return null;
@@ -37,5 +39,30 @@
       url: page.href, title, cover: image?.href || null, duration, group: group || "首页影片"
     });
   }
-  return JSON.stringify([...items.values()]);
+  const links = [...document.querySelectorAll("a[href]")];
+  const local = a => {
+    const u = url(a?.getAttribute("href"));
+    return u?.origin === location.origin ? u : null;
+  };
+  const feeds = new Map();
+  for (const a of links) {
+    const u = local(a), name = compact(a.textContent || a.title);
+    if (!u || !name || name.length > 24) continue;
+    if (/\/(?:release|new|latest|recent-update|today-hot|weekly-hot|monthly-hot|most-recent|most-viewed)\/?$/i.test(u.pathname))
+      feeds.set(u.href, {name, url: u.href});
+  }
+  function page(direction) {
+    const a = document.querySelector('link[rel="' + direction + '"], a[rel="' + direction + '"]') ||
+      links.find(a => (direction === "next" ? /下一[页頁]|next page/i : /上一[页頁]|previous page/i).test(a.getAttribute("aria-label") || compact(a.textContent)));
+    return local(a)?.href;
+  }
+  const input = document.querySelector('form input[type="search"], form input[name="keyword"], form input[name="q"]');
+  const form = input?.form, action = url(form?.getAttribute("action"));
+  const hasSearch = form?.method.toLowerCase() === "get" && action?.origin === location.origin &&
+    /\/search(?:\/|$)/i.test(action.pathname) && input.name && !form.hasAttribute("onsubmit");
+  const isSearch = /\/search(?:\/|$)/i.test(location.pathname) || new URLSearchParams(location.search).has(input?.name || "q");
+  const main = document.querySelector("main") || document.body;
+  const empty = !items.size && isSearch && /没有.{0,10}(?:结果|影片)|沒有.{0,10}(?:結果|影片)|未找到|找不到|无搜索结果|no (?:videos?|results?) (?:found|matching)|0 (?:results|videos)/i.test(main.innerText);
+  return JSON.stringify({films: [...items.values()], feeds: [...feeds.values()], empty, next: page("next"),
+    previous: page("prev"), searchAction: hasSearch ? action.href : null, searchField: hasSearch ? input.name : null});
 })()

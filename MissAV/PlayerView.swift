@@ -3,6 +3,13 @@ import SwiftUI
 struct PlayerView: View {
     let film: Film
     @StateObject private var session: Playback
+    @EnvironmentObject private var library: FilmLibrary
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("player.rate") private var rate = 1.0
+    @AppStorage("player.volume") private var volume = 1.0
+    @State private var immersive = false
+    @State private var jumpOpen = false
 
     init(film: Film) {
         self.film = film
@@ -10,57 +17,283 @@ struct PlayerView: View {
     }
 
     var body: some View {
-        GeometryReader { proxy in
-            let wide = proxy.size.width > proxy.size.height * 1.4
-            VStack(spacing: 0) {
-                ZStack {
-                    Color.black
-                    switch session.mode {
-                    case .native:
-                        MovieSurface(player: session.player)
-                    case .loading:
-                        ProgressView(session.status)
-                    case .error(let message):
-                        VStack(spacing: 12) {
-                            Text(message).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                            Button("重新载入影片", action: session.open).buttonStyle(.glass)
-                        }
-                        .padding()
+        ZStack {
+            LinearGradient(colors: [Color(red: 0.14, green: 0.08, blue: 0.13),
+                                    Color(red: 0.09, green: 0.065, blue: 0.105)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing).ignoresSafeArea()
+            GeometryReader { geo in
+                if immersive {
+                    ZStack(alignment: .topTrailing) {
+                        screen.frame(maxWidth: .infinity, maxHeight: .infinity)
+                        Button { immersive = false } label: {
+                            Image(systemName: "arrow.down.right.and.arrow.up.left").frame(width: 28, height: 32)
+                        }.buttonStyle(.glass).padding(12).accessibilityLabel("退出全屏")
                     }
-                }
-                .frame(height: wide ? nil : min(proxy.size.width * 9 / 16, proxy.size.height * 0.55))
-                if !wide {
+                } else if geo.size.width > geo.size.height * 1.35 {
+                    VStack(spacing: 6) {
+                        header
+                        HStack(spacing: 12) {
+                            screen.clipShape(.rect(cornerRadius: 13))
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            ScrollView {
+                                controls
+                            }
+                            .frame(width: max(280, geo.size.width * 0.45))
+                        }.padding(.horizontal, 10).padding(.bottom, 6)
+                    }
+                } else {
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 12) {
-                            HStack {
-                                Text(film.code).font(.caption.monospaced().bold()).foregroundStyle(.tint)
-                                Spacer()
-                                if session.mode == .native {
-                                    Text(session.status).font(.caption).foregroundStyle(.secondary)
-                                        .accessibilityIdentifier("playbackStatus")
-                                }
+                        VStack(alignment: .leading, spacing: 0) {
+                            header
+                            screen.frame(height: min(geo.size.width * 9 / 16, geo.size.height * 0.46))
+                                .clipShape(.rect(cornerRadius: 14))
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(film.code).font(.caption.monospaced().bold()).foregroundStyle(rose)
+                                Text(film.title).font(.headline).lineLimit(2)
                             }
-                            Text(film.title).font(.title2.bold())
-                            if let duration = film.duration {
-                                Label(duration, systemImage: "clock").font(.subheadline).foregroundStyle(.secondary)
-                            }
+                            .padding(.horizontal, 18).padding(.top, 14)
+                            Spacer(minLength: 20)
+                            controls.padding(.horizontal, 10).padding(.bottom, 8)
                         }
-                        .padding(20)
                         .frame(maxWidth: 900)
+                        .frame(minHeight: geo.size.height, alignment: .top)
                         .frame(maxWidth: .infinity)
                     }
+                    .scrollBounceBehavior(.basedOnSize)
                 }
             }
         }
-        .background(Color.black.ignoresSafeArea())
-        .navigationTitle("影片")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("重新载入影片", systemImage: "arrow.clockwise", action: session.open)
+        .foregroundStyle(.white)
+        .statusBarHidden(immersive)
+        .sheet(isPresented: $jumpOpen) {
+            JumpToTimeSheet(timeline: session.timeline, seek: session.seek)
+                .presentationDetents([.height(240), .medium]).presentationDragIndicator(.visible)
+        }
+        .onAppear { session.start(at: library.resumeTime(for: film), rate: rate, volume: volume) }
+        .onChange(of: rate) { _, value in session.setRate(value) }
+        .onChange(of: volume) { _, value in session.setVolume(value) }
+        .onChange(of: session.hasPlayed) { _, played in if played { saveProgress() } }
+        .onChange(of: Int(session.timeline.elapsed / 15)) { _, _ in saveProgress() }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { saveProgress() } }
+        .onDisappear { saveProgress(); session.stop() }
+    }
+
+    private func saveProgress() {
+        guard session.hasPlayed else { return }
+        library.record(film, seconds: session.timeline.elapsed, duration: session.timeline.duration)
+    }
+
+    private var header: some View {
+        HStack {
+            Button { dismiss() } label: { Image(systemName: "xmark").frame(width: 24, height: 30) }
+                .accessibilityLabel("关闭播放器")
+            Spacer()
+            Button { library.toggle(film) } label: {
+                Image(systemName: library.contains(film) ? "heart.fill" : "heart").frame(width: 24, height: 30)
+                    .foregroundStyle(library.contains(film) ? rose : .white)
+            }
+            .accessibilityLabel(library.contains(film) ? "取消收藏" : "收藏影片")
+            Menu {
+                Button("跳至指定时间", systemImage: "clock") { jumpOpen = true }
+                    .disabled(!session.timeline.canSeek || session.mode != .native)
+                Button("全屏画面", systemImage: "arrow.up.left.and.arrow.down.right") { immersive = true }
+                    .disabled(session.mode != .native)
+                Button("重新载入影片", systemImage: "arrow.clockwise", action: session.reloadFilm)
+            } label: { Image(systemName: "gearshape").frame(width: 24, height: 30) }
+            .accessibilityLabel("播放选项")
+        }
+        .font(.headline).buttonStyle(.glass)
+        .padding(.horizontal, 12).padding(.vertical, 5)
+    }
+
+    private var screen: some View {
+        ZStack {
+            Color.black
+            switch session.mode {
+            case .native:
+                MovieSurface(player: session.player)
+                Color.clear.contentShape(.rect).onTapGesture { immersive.toggle() }
+                    .accessibilityHidden(true)
+            case .loading:
+                ProgressView(session.status)
+            case .error(let message):
+                VStack(spacing: 12) {
+                    Text(message).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    Button("重新载入影片", action: session.reloadFilm).buttonStyle(.glass)
+                }.padding()
             }
         }
-        .onAppear { session.start() }
-        .onDisappear { session.stop() }
     }
+
+    private var controls: some View {
+        PlayerControls(session: session, rate: $rate, volume: $volume, showJump: { jumpOpen = true })
+    }
+}
+
+private struct PlayerControls: View {
+    @ObservedObject var session: Playback
+    @Binding var rate: Double
+    @Binding var volume: Double
+    let showJump: () -> Void
+    @State private var scrub: Double?
+    @State private var showVolume = false
+    @State private var previousVolume = 1.0
+
+    private var canSeek: Bool { session.mode == .native && session.timeline.canSeek }
+
+    var body: some View {
+        let time = session.timeline
+        let shown = scrub ?? time.elapsed
+        VStack(spacing: 8) {
+            HStack {
+                Button(action: showJump) {
+                    HStack(spacing: 5) {
+                        Text(PlayerPreferences.clock(shown))
+                        Image(systemName: "clock").font(.caption2)
+                    }
+                }
+                .accessibilityLabel("跳至指定时间，当前 " + PlayerPreferences.clock(shown))
+                .disabled(!canSeek)
+                Spacer()
+                Text("−" + PlayerPreferences.clock(max(0, time.end - shown)))
+                    .accessibilityLabel("剩余 " + PlayerPreferences.clock(max(0, time.end - shown)))
+            }
+            .font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.87))
+            Slider(value: Binding(get: { min(max(time.start, scrub ?? time.elapsed), max(time.end, time.start + 0.01)) },
+                                  set: { scrub = $0 }),
+                   in: time.start...max(time.end, time.start + 0.01), onEditingChanged: { editing in
+                if !editing, let target = scrub { session.seek(to: target); scrub = nil }
+            })
+            .tint(.white).disabled(!canSeek).accessibilityLabel("播放进度")
+            .accessibilityValue(PlayerPreferences.clock(shown))
+            VStack(spacing: 5) {
+                jumpRow([30, 10, 5])
+                jumpRow([600, 300, 60])
+            }.disabled(!canSeek)
+            ZStack {
+                HStack {
+                    Button { showVolume.toggle() } label: {
+                        Image(systemName: volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            .frame(width: 46, height: 46)
+                    }
+                    .accessibilityLabel("播放器音量")
+                    .popover(isPresented: $showVolume) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("播放器音量").font(.headline)
+                            HStack {
+                                Button {
+                                    if volume > 0 { previousVolume = volume; volume = 0 }
+                                    else { volume = max(0.05, previousVolume) }
+                                } label: { Image(systemName: volume == 0 ? "speaker.slash" : "speaker.wave.2") }
+                                .accessibilityLabel(volume == 0 ? "取消静音" : "静音")
+                                Slider(value: $volume, in: 0...1).accessibilityLabel("音量")
+                                Text(volume.formatted(.percent.precision(.fractionLength(0))))
+                                    .font(.caption.monospacedDigit())
+                            }
+                        }
+                        .padding().frame(width: 260).presentationCompactAdaptation(.popover)
+                    }
+                    Spacer()
+                    Menu {
+                        Picker("播放倍速", selection: $rate) {
+                            ForEach(PlayerPreferences.rates, id: \.self) { Text(PlayerPreferences.rateLabel($0)).tag($0) }
+                        }
+                    } label: {
+                        HStack(spacing: 7) {
+                            Text("倍速").foregroundStyle(.secondary)
+                            Text(PlayerPreferences.rateLabel(rate)).fontWeight(.semibold)
+                        }
+                        .font(.caption.monospacedDigit()).padding(.horizontal, 10).frame(minHeight: 38)
+                        .background(.white.opacity(0.09), in: .rect(cornerRadius: 8))
+                    }
+                    .accessibilityLabel("播放倍速，" + PlayerPreferences.rateLabel(rate))
+                }
+                Button(action: session.togglePlayback) {
+                    Image(systemName: session.playing ? "pause.fill" : "play.fill").font(.title2)
+                        .frame(width: 54, height: 48)
+                }
+                .disabled(session.mode != .native)
+                .accessibilityLabel(session.playing ? "暂停" : "播放")
+            }
+        }
+        .buttonStyle(.plain)
+        .padding(12)
+        .background(Color(red: 0.062, green: 0.055, blue: 0.068), in: .rect(cornerRadius: 15))
+        .overlay { RoundedRectangle(cornerRadius: 15).strokeBorder(.white.opacity(0.055)).allowsHitTesting(false) }
+    }
+
+    private func jumpRow(_ offsets: [Int]) -> some View {
+        HStack(spacing: 8) {
+            jumpButtons(offsets.map { -$0 })
+            jumpButtons(Array(offsets.reversed()))
+        }
+    }
+
+    private func jumpButtons(_ offsets: [Int]) -> some View {
+        HStack(spacing: 4) {
+            ForEach(offsets, id: \.self) { offset in
+                let value = abs(offset)
+                let amount = value < 60 ? "\(value)s" : "\(value / 60)m"
+                Button { session.skip(offset) } label: {
+                    HStack(spacing: 2) {
+                        if offset < 0 { Image(systemName: "chevron.left") }
+                        Text(amount).monospacedDigit()
+                        if offset > 0 { Image(systemName: "chevron.right") }
+                    }
+                    .font(.footnote.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.68)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(.white.opacity(0.08), in: .rect(cornerRadius: 6))
+                }
+                .accessibilityLabel((offset < 0 ? "后退" : "前进") + (value < 60 ? "\(value) 秒" : "\(value / 60) 分钟"))
+            }
+        }
+    }
+}
+
+private struct JumpToTimeSheet: View {
+    let timeline: Playback.Timeline
+    let seek: (Double) -> Void
+    @State private var input: String
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var editing: Bool
+
+    init(timeline: Playback.Timeline, seek: @escaping (Double) -> Void) {
+        self.timeline = timeline
+        self.seek = seek
+        _input = State(initialValue: PlayerPreferences.clock(timeline.elapsed))
+    }
+
+    private var target: Double? {
+        let parts = input.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "：", with: ":")
+            .split(separator: ":", omittingEmptySubsequences: false)
+        guard (1...3).contains(parts.count) else { return nil }
+        var seconds = 0.0
+        for (index, part) in parts.enumerated() {
+            guard !part.isEmpty, part.count <= 8, part.allSatisfy(\.isNumber),
+                  let n = Int(part), index == 0 || n < 60 else { return nil }
+            seconds = seconds * 60 + Double(n)
+        }
+        return timeline.canSeek && seconds >= timeline.start && seconds <= timeline.end ? seconds : nil
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 10) {
+                TextField("时:分:秒", text: $input).font(.title.monospacedDigit())
+                    .keyboardType(.numbersAndPunctuation).focused($editing)
+                    .textFieldStyle(.roundedBorder).submitLabel(.go).onSubmit(commit)
+                Text("可输入秒数、分:秒或时:分:秒。范围 " + PlayerPreferences.clock(timeline.start) + " – " + PlayerPreferences.clock(timeline.end))
+                    .font(.footnote).foregroundStyle(.secondary)
+                Spacer()
+            }
+            .padding().navigationTitle("跳至指定时间").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("跳转", action: commit).disabled(target == nil) }
+            }
+            .onAppear { editing = true }
+        }
+    }
+
+    private func commit() { if let target { seek(target); dismiss() } }
 }

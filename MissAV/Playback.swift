@@ -7,7 +7,22 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
     enum Mode: Equatable { case loading, native, error(String) }
     @Published private(set) var mode: Mode = .loading
     @Published private(set) var status = "正在读取片源"
+    struct Timeline: Equatable {
+        var elapsed = 0.0
+        var start = 0.0
+        var end = 0.0
+        var duration = 0.0
+        var canSeek: Bool { end > start }
+    }
+    @Published private(set) var timeline = Timeline()
+    @Published private(set) var playing = false
+    @Published private(set) var hasPlayed = false
     let player = AVPlayer()
+    private var timeObserver: Any?
+    private var pendingSeek: Double?
+    private var seekSequence = 0
+    private var resumeTime = 0.0
+    private var wantsPlayback = true
 
     private var active = false
     private var generation = 0
@@ -33,9 +48,15 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
         }
     }
 
-    func start() {
+    func start(at seconds: Double, rate: Double, volume: Double) {
         guard !active else { return }
         active = true
+        resumeTime = seconds
+        setRate(rate)
+        setVolume(volume)
+        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.4, preferredTimescale: 600), queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.updateTimeline() }
+        }
         webView.configuration.userContentController.add(self, contentWorld: .defaultClient, name: "filmFrame")
         webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
         open()
@@ -118,7 +139,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
                             AVURLAssetHTTPCookiesKey: cookies, AVURLAssetHTTPUserAgentKey: source.userAgent
                         ]
                         if source.playlists.contains(source.url) { options[AVURLAssetOverrideMIMETypeKey] = "application/vnd.apple.mpegurl" }
-                        self.install(AVURLAsset(url: source.url, options: options), resumeAt: 0)
+                        self.install(AVURLAsset(url: source.url, options: options), resumeAt: self.resumeTime)
                         return
                     }
                 default: break
@@ -163,8 +184,9 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
                 switch item.status {
                 case .readyToPlay:
                     self.mode = .native
-                    if seconds.isFinite && seconds > 0.5 { self.player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600)) }
-                    self.player.play()
+                    self.updateTimeline()
+                    if seconds.isFinite && seconds > 0.5 { self.seek(to: seconds) }
+                    if self.wantsPlayback { self.player.play() }
                 case .failed: self.recover(item)
                 default: break
                 }
@@ -174,15 +196,86 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
             Task { @MainActor in
                 guard let self, self.player.currentItem === item else { return }
                 switch player.timeControlStatus {
-                case .playing: self.timeout?.cancel(); self.status = "正在播放"
-                case .paused: self.status = "已暂停"
-                case .waitingToPlayAtSpecifiedRate: self.status = "正在缓冲"; self.armTimeout(for: item)
+                case .playing:
+                    self.timeout?.cancel()
+                    self.status = "正在播放"
+                    self.playing = true
+                    self.hasPlayed = true
+                case .paused: self.status = "已暂停"; self.playing = false
+                case .waitingToPlayAtSpecifiedRate:
+                    self.status = "正在缓冲"
+                    self.playing = self.wantsPlayback
+                    self.armTimeout(for: item)
                 @unknown default: break
                 }
             }
         }
         player.replaceCurrentItem(with: item)
         armTimeout(for: item)
+    }
+
+    private func updateTimeline() {
+        guard let item = player.currentItem, item.status == .readyToPlay else { return }
+        let measured = item.duration.seconds
+        let duration = measured.isFinite && measured > 0 ? measured : 0
+        let range = item.seekableTimeRanges.last?.timeRangeValue
+        let lower = duration > 0 ? 0 : range?.start.seconds ?? 0
+        let upper = duration > 0 ? duration : range?.end.seconds ?? 0
+        let now = pendingSeek ?? player.currentTime().seconds
+        let next = Timeline(elapsed: now.isFinite ? max(0, now) : 0,
+                            start: lower.isFinite ? max(0, lower) : 0,
+                            end: upper.isFinite ? max(0, upper) : 0, duration: duration)
+        if timeline != next { timeline = next }
+    }
+
+    func seek(to seconds: Double) {
+        guard mode == .native, seconds.isFinite, timeline.canSeek else { return }
+        let target = min(timeline.end, max(timeline.start, seconds))
+        seekSequence += 1
+        let request = seekSequence
+        pendingSeek = target
+        updateTimeline()
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero,
+                    toleranceAfter: .zero) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.seekSequence == request else { return }
+                self.pendingSeek = nil
+                self.updateTimeline()
+            }
+        }
+    }
+
+    func skip(_ offset: Int) {
+        let current = player.currentTime().seconds
+        seek(to: (pendingSeek ?? (current.isFinite ? current : timeline.elapsed)) + Double(offset))
+    }
+
+    func togglePlayback() {
+        guard mode == .native else { return }
+        if player.timeControlStatus != .paused {
+            wantsPlayback = false
+            player.pause()
+        } else {
+            wantsPlayback = true
+            if timeline.duration > 0 && timeline.elapsed >= timeline.duration - 0.3 { seek(to: 0) }
+            player.play()
+        }
+    }
+
+    func setRate(_ value: Double) {
+        let rate = Float(PlayerPreferences.rates.contains(value) ? value : 1)
+        let running = player.timeControlStatus == .playing
+        player.defaultRate = rate
+        if running { player.rate = rate }
+    }
+
+    func setVolume(_ value: Double) {
+        player.volume = Float(min(1, max(0, value)))
+    }
+
+    func reloadFilm() {
+        if hasPlayed { resumeTime = timeline.elapsed }
+        open()
     }
 
     private func armTimeout(for item: AVPlayerItem) {
@@ -226,6 +319,9 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
 
     private func removeItem() {
         timeout?.cancel()
+        seekSequence += 1
+        pendingSeek = nil
+        playing = false
         itemObservation = nil
         playbackObservation = nil
         if let failureObserver { NotificationCenter.default.removeObserver(failureObserver) }
@@ -253,6 +349,10 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
 
     func stop() {
         active = false
+        if let timeObserver {
+            player.removeTimeObserver(timeObserver)
+            self.timeObserver = nil
+        }
         reset()
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "filmFrame", contentWorld: .defaultClient)
         webView.stopLoading()
@@ -263,6 +363,7 @@ struct MovieSurface: UIViewControllerRepresentable {
     let player: AVPlayer
     func makeUIViewController(context: Context) -> AVPlayerViewController {
         let controller = AVPlayerViewController()
+        controller.showsPlaybackControls = false
         controller.player = player
         controller.allowsPictureInPicturePlayback = true
         return controller

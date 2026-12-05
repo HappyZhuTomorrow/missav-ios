@@ -1,0 +1,69 @@
+import Foundation
+import Combine
+
+struct WatchEntry: Codable, Identifiable {
+    let film: Film
+    let seconds: Double
+    let duration: Double
+    let date: Date
+    var id: String { film.libraryKey }
+    var resumeTime: Double { duration > 0 && duration - seconds <= 5 ? 0 : seconds }
+}
+
+@MainActor
+final class FilmLibrary: ObservableObject {
+    @Published private(set) var favorites: [Film]
+    @Published private(set) var history: [WatchEntry]
+    @Published var remembersHistory: Bool {
+        didSet { UserDefaults.standard.set(remembersHistory, forKey: "library.remembersHistory") }
+    }
+
+    init() {
+        let defaults = UserDefaults.standard
+        favorites = defaults.data(forKey: "library.favorites").flatMap { try? JSONDecoder().decode([Film].self, from: $0) } ?? []
+        history = defaults.data(forKey: "library.history").flatMap { try? JSONDecoder().decode([WatchEntry].self, from: $0) } ?? []
+        remembersHistory = defaults.object(forKey: "library.remembersHistory") as? Bool ?? true
+    }
+
+    func contains(_ film: Film) -> Bool { favorites.contains { $0.libraryKey == film.libraryKey } }
+
+    func toggle(_ film: Film) {
+        if contains(film) { favorites.removeAll { $0.libraryKey == film.libraryKey } }
+        else { favorites.insert(film, at: 0) }
+        persist(favorites, key: "library.favorites")
+    }
+
+    func resumeTime(for film: Film) -> Double {
+        guard remembersHistory else { return 0 }
+        return history.first { $0.id == film.libraryKey }?.resumeTime ?? 0
+    }
+
+    func record(_ film: Film, seconds: Double, duration: Double) {
+        guard remembersHistory, seconds.isFinite, seconds >= 0 else { return }
+        history.removeAll { $0.id == film.libraryKey }
+        history.insert(WatchEntry(film: film, seconds: seconds, duration: duration, date: Date()), at: 0)
+        history = Array(history.prefix(100))
+        persist(history, key: "library.history")
+    }
+
+    func clearHistory() {
+        history = []
+        persist(history, key: "library.history")
+    }
+
+    private func persist<T: Encodable>(_ value: T, key: String) {
+        if let data = try? JSONEncoder().encode(value) { UserDefaults.standard.set(data, forKey: key) }
+    }
+}
+
+enum PlayerPreferences {
+    static let rates: [Double] = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
+    static func rateLabel(_ rate: Double) -> String {
+        rate.formatted(.number.precision(.fractionLength(1...2))) + "×"
+    }
+
+    static func clock(_ seconds: Double) -> String {
+        let n = Int(min(max(0, seconds.isFinite ? seconds : 0), 35999999))
+        return String(format: "%02d:%02d:%02d", n / 3600, n / 60 % 60, n % 60)
+    }
+}
