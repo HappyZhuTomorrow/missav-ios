@@ -1,4 +1,4 @@
-((mode, titleHint = "") => {
+(mode => {
   const detailPage = mode === "detail";
   const visible = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
   const gates = document.querySelectorAll('dialog[open], [role="dialog"], .fixed.inset-0, #challenge-running');
@@ -158,67 +158,126 @@
     return null;
   }
   const pathKey = u => u.pathname.replace(/^\/dm\d+(?=\/)/i, "").replace(/\/$/, "");
-  const filmLinks = new Map();
-  for (const anchor of links) {
-    const target = local(anchor);
-    if (!target) continue;
-    const key = pathKey(target);
-    if (!filmLinks.has(key)) filmLinks.set(key, []);
-    filmLinks.get(key).push(anchor);
+  const badge = /^(?:(?:(?:简体|簡體|繁体|繁體)?中文|中英|英文|英语|英語|日文|韩文|韓文)字幕|中字|中文配音|english subs?|english subtitles?|[无無][码碼](?:影片|流出|破解)?|破[坏壞]版?|破解(?:流出)?|流出|[无無]修正|有[码碼](?:影片)?|[独獨]家|高清|4K|VR)$/i;
+  const clock = /^\d{1,3}:\d{2}(?::\d{2})?$/;
+  const shown = el => el && !el.closest('template,noscript,[hidden],[aria-hidden="true"],[x-cloak]') &&
+    el.checkVisibility({visibilityProperty: true, opacityProperty: true});
+  const visibleText = el => shown(el) ? compact(el.innerText) : "";
+  const labelText = text => compact(text).replace(/^(?:【(.+)】|\[(.+)\])$/, (_, a, b) => a || b);
+  const isMetadata = text => badge.test(labelText(text)) || clock.test(text);
+  function stripBadgePrefix(value, onBadge) {
+    let prefix;
+    while ((prefix = value.match(/^(【[^】]+】|\[[^\]]+\])\s*/)) && badge.test(labelText(prefix[1]))) {
+      onBadge?.(labelText(prefix[1]));
+      value = value.slice(prefix[0].length);
+    }
+    return value;
   }
 
-  const badge = /^(?:中文字幕|中文配音|中字|[无無][码碼](?:流出|破解)?|破[坏壞]版?|破解(?:流出)?|流出|[无無]修正|有[码碼]|[独獨]家|高清|4K|VR)$/i;
-  const clock = /^\d{1,3}:\d{2}(?::\d{2})?$/;
-  function filmTitle(code, candidates) {
-    const badges = new Set();
-    let name = "";
+  function captionText(el) {
+    if (!shown(el)) return "";
+    return compact((el.innerText || "").split(/\n/).filter(line => !isMetadata(compact(line))).join(" "));
+  }
+
+  function filmTitle(candidates) {
+    let truncated = "";
     for (const candidate of candidates) {
-      let value = compact(candidate);
-      // Keep labels already present in a caption without repeating them in the title.
-      while (value) {
-        const prefix = value.match(/^(?:【([^】]+)】|\[([^\]]+)\])\s*/);
-        const label = compact(prefix?.[1] || prefix?.[2]);
-        if (!badge.test(label)) break;
-        badges.add(label);
-        value = value.slice(prefix[0].length);
-      }
-      if (!value) continue;
-      const tokens = value.split(/[\s｜|、,，/]+/).filter(Boolean);
-      if (tokens.every(t => badge.test(t) || clock.test(t))) {
-        for (const t of tokens) if (badge.test(t)) badges.add(t);
+      const value = stripBadgePrefix(compact(candidate));
+      if (!value || badge.test(value) || clock.test(value) || /^(?:影片|封面|播放|poster|thumbnail|play)$/i.test(value)) continue;
+      if (value.split(/[\s｜|、,，/]+/).every(isMetadata)) continue;
+      if (/(?:…+|\.{3})$/.test(value)) {
+        if (!truncated) truncated = value;
         continue;
       }
-      if (!name && value.toUpperCase() !== code && !/^(?:影片|封面|播放|poster|thumbnail|play)$/i.test(value)) name = value;
+      return value;
     }
-    return [...badges].map(label => "【" + label + "】").join("") + (name || code);
+    return truncated || null;
   }
-  for (const img of document.querySelectorAll("img")) {
+  const covers = new Map();
+  for (const img of root.querySelectorAll("img")) {
+    let link = img.closest("a[href]");
+    if (!link) {
+      const tile = img.closest(".thumbnail,article,[data-video-id]");
+      const candidates = [...(tile?.querySelectorAll("a[href]") || [])].filter(a => local(a));
+      if (new Set(candidates.map(a => pathKey(local(a)))).size === 1) link = candidates[0];
+    }
+    const target = local(link);
+    if (target) covers.set(img, {link, key: pathKey(target)});
+  }
+  function cardFor(img, link, key) {
+    let card = link.contains(img) ? link : img.parentElement;
+    while (card.parentElement && !card.matches("article,li,figure,[data-video-id]")) {
+      const parent = card.parentElement;
+      if (parent.matches("body,main,section,nav,header,footer,ul,ol,[role=list],.grid")) break;
+      const anotherFilm = [...parent.querySelectorAll("img")].some(other => {
+        const cover = covers.get(other);
+        return cover && cover.key !== key;
+      });
+      if (anotherFilm) break;
+      card = parent;
+    }
+    return card;
+  }
+  // Some grids place the caption outside the thumbnail's wrapper. Only match its film URL.
+  const captionLinks = new Map();
+  for (const a of links) {
+    const target = local(a);
+    if (!target || a.querySelector("img")) continue;
+    const key = pathKey(target);
+    if (!captionLinks.has(key)) captionLinks.set(key, []);
+    captionLinks.get(key).push(a);
+  }
+  function cardMetadata(card, img, link, key, code) {
+    const anchors = [link, ...card.querySelectorAll("a[href]")].filter(a => {
+      const target = local(a);
+      return target && pathKey(target) === key && shown(a);
+    });
+    const captions = anchors.filter(a => !a.querySelector("img"));
+    const thumb = img.closest(".thumbnail");
+    const media = thumb && card.contains(thumb) ? thumb : card;
+    const badges = new Set();
+    const addBadge = label => badges.add(/^[无無][码碼](?:影片)?$/.test(label) ? "无码影片" : label);
+    let duration = null;
+    for (const node of [...anchors, ...media.querySelectorAll("a[href],span,div,time,.badge,[data-badge],[data-duration]")]) {
+      const owner = local(node.closest("a[href]"));
+      const label = labelText(visibleText(node));
+      if (owner && pathKey(owner) !== key) {
+        if (thumb === media && badge.test(label) && /\/(?:chinese-subtitle|uncensored(?:-leak)?|genres\/[^/]+)\/?$/i.test(owner.pathname)) addBadge(label);
+        continue;
+      }
+      if (clock.test(label)) duration ??= label;
+      if (badge.test(label)) addBadge(label);
+    }
+    const names = captions.flatMap(a => {
+      const text = captionText(a);
+      stripBadgePrefix(text, addBadge);
+      const title = compact(a.title);
+      return title && title.startsWith(text.replace(/(?:…+|\.{3})$/, "")) ? [title, text] : [text, title];
+    });
+    const ownTitles = [...card.querySelectorAll('h2,h3,h4,figcaption,[itemprop=name],[x-text$=".title"]')].map(captionText);
+    const title = filmTitle([...names, ...ownTitles, ...(captionLinks.get(key) || []).map(captionText),
+      img.alt, ...anchors.map(a => a.title || a.getAttribute("aria-label"))].filter(value => compact(value).toUpperCase() !== code));
+    return {title: title || code, badges: [...badges], duration};
+  }
+  for (const [img, {link, key}] of covers) {
     if (mode === "home" && !inRecommendations(img)) continue;
     const tile = img.closest(".thumbnail, article, [data-video-id]");
-    const link = img.closest("a[href]") || tile?.querySelector("a[href]");
     const page = url(link?.getAttribute("href"));
-    if (!onSite(page)) continue;
-    if (detailPage && (!isRelatedCard(img) || page.pathname.replace(/\/$/, "") === location.pathname.replace(/\/$/, ""))) continue;
+    if (!onSite(page) || pathKey(page) === pathKey(location)) continue;
+    if (detailPage && !isRelatedCard(img)) continue;
     const slug = page.pathname.split("/").filter(Boolean).pop() || "";
     if (!tile && !/^(?=.*\d)[a-z\d]+(?:[-_][a-z\d]+)+$/i.test(slug)) continue;
-    const container = tile?.parentElement || link.parentElement?.parentElement;
-    if (!container || taxonomy.test(page.pathname) || /\/(makers|series|labels|directors|search)(\/|$)/i.test(page.pathname)) continue;
-    const anchors = filmLinks.get(pathKey(page)) || [];
-    const captions = anchors.filter(a => !a.querySelector("img") && !a.closest(".thumbnail"));
-    const title = filmTitle(slug.toUpperCase(), [
-      ...captions.map(a => a.textContent), ...captions.map(a => a.title),
-      img.alt, ...anchors.map(a => a.title), ...anchors.map(a => a.getAttribute("aria-label")),
-      ...anchors.filter(a => !a.querySelector("img")).map(a => a.textContent),
-      ...[...(tile || link).querySelectorAll("span")].filter(el => badge.test(compact(el.textContent))).map(el => el.textContent)
-    ]);
+    if (taxonomy.test(page.pathname) || /\/(makers|series|labels|directors|search)(\/|$)/i.test(page.pathname)) continue;
+    const container = cardFor(img, link, key);
+    if (!shown(container)) continue;
+    const metadata = cardMetadata(container, img, link, key, slug.toUpperCase());
     page.hash = "";
     const image = url(img.dataset.src || img.dataset.original || img.dataset.lazySrc ||
       img.dataset.srcset?.split(",")[0]?.trim().split(/\s/)[0] || img.currentSrc || img.getAttribute("src"));
-    const duration = container.textContent.match(/\b(?:\d{1,2}:)?\d{1,3}:\d{2}\b/)?.[0] || null;
     const heading = headings.filter(h => !container.contains(h) && (h.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING)).pop();
     const group = compact(heading?.textContent).replace(/(?:更多|查看全部|view all)\s*$/i, "").trim();
     const film = {
-      url: page.href, title, cover: image?.href || null, preview: previewURL(tile || link), duration, group: group || "首页影片"
+      url: page.href, ...metadata, cover: image?.href || null, preview: previewURL(container), group: group || "首页影片"
     };
     if (!items.has(page.href)) items.set(page.href, film);
   }
@@ -242,9 +301,8 @@
     }
     const recognized = actors.size || tags.size || items.size || root.querySelector("video, #player, [data-player], .plyr") ||
       (root.querySelector("h1") && document.querySelector('meta[property="og:type"][content^="video"]'));
-    const code = location.pathname.split("/").filter(Boolean).pop()?.toUpperCase() || "";
-    const title = filmTitle(code, [titleHint, root.querySelector("h1")?.textContent,
-      document.querySelector('meta[property="og:title"]')?.content]);
+    const title = filmTitle([...root.querySelectorAll("h1")].map(visibleText).concat(
+      document.querySelector('meta[property="og:title"]')?.content));
     return JSON.stringify({films: [...items.values()], detail: recognized ?
       {title, actors: [...actors.values()], tags: [...tags.values()]} : null});
   }

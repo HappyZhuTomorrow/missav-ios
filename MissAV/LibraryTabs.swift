@@ -102,7 +102,7 @@ struct FilmGrid: View {
     let films: [Film]
     let openDetail: (Film) -> Void
     var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 147, maximum: 330), spacing: 14)], alignment: .leading, spacing: 20) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 147, maximum: 330), spacing: 14, alignment: .topLeading)], alignment: .leading, spacing: 20) {
             ForEach(films) { film in
                 FilmTile(film: film, openDetail: openDetail)
             }
@@ -132,7 +132,7 @@ struct CatalogSurface<Content: View>: View {
                 if !catalog.isRecommendationFeed { SiteView(webView: catalog.webView) }
             }
         }
-        .onChange(of: catalog.films, initial: true) { _, films in library.updateTitles(from: films) }
+        .onChange(of: catalog.films, initial: true) { _, films in library.updateMetadata(from: films) }
     }
 }
 

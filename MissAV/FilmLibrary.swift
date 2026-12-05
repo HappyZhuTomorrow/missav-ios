@@ -51,13 +51,15 @@ final class FilmLibrary: ObservableObject {
         persist(history, key: "library.history")
     }
 
-    func updateTitles(from films: [Film]) {
+    func updateMetadata(from films: [Film]) {
         guard !films.isEmpty, !favorites.isEmpty || !history.isEmpty else { return }
-        let titles = Dictionary(films.map { ($0.libraryKey, $0.title) }, uniquingKeysWith: { first, _ in first })
+        let incoming = Dictionary(films.map { ($0.libraryKey, $0) }, uniquingKeysWith: { first, _ in first })
         func updated(_ film: Film) -> Film {
-            guard let title = titles[film.libraryKey] else { return film }
+            guard let current = incoming[film.libraryKey] else { return film }
             var result = film
-            result.title = title
+            if current.title != current.code { result.title = current.title }
+            result.badges = current.badges
+            result.duration = current.duration
             return result
         }
         let saved = favorites.map(updated)

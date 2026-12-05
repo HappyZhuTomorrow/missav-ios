@@ -96,66 +96,54 @@ struct Cover: View {
     }
 }
 
-struct HeroCard: View {
+struct FilmCoverMetadata: View {
     let film: Film
-    let previewing: Bool
-    let tapLabel: String
+
     var body: some View {
-        Color.clear.aspectRatio(1.46, contentMode: .fit)
-            .overlay { Cover(film: film); if previewing { ThumbnailPreview(film: film) } }
-            .clipped()
-            .overlay {
-                LinearGradient(stops: [.init(color: .clear, location: 0.15),
-                                       .init(color: .black.opacity(0.85), location: 1)],
-                               startPoint: .top, endPoint: .bottom)
-            }
-            .overlay(alignment: .bottomLeading) {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 8) {
-                        Text(film.code).lineLimit(1)
-                        if let duration = film.duration { Text("·"); Text(duration) }
-                    }
-                    .font(.caption.monospaced().weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.8))
-                    Text(film.title).font(.title3.bold()).lineLimit(2)
-                    Label(tapLabel, systemImage: previewing ? "info.circle" : "film")
-                        .font(.subheadline.bold()).padding(.horizontal, 16).frame(minHeight: 42)
-                        .glassEffect(.regular.tint(rose.opacity(0.55)).interactive(), in: .capsule)
+        HStack(alignment: .bottom, spacing: 4) {
+            VStack(alignment: .leading, spacing: 3) {
+                ForEach(film.badges, id: \.self) { badge in
+                    Text(badge)
+                        .padding(.horizontal, 6).padding(.vertical, 3)
+                        .background(Color.indigo.opacity(0.9), in: .rect(cornerRadius: 5))
                 }
-                .padding(18)
             }
-            .foregroundStyle(.white)
-            .clipShape(.rect(cornerRadius: 24))
-            .contentShape(.rect(cornerRadius: 24))
+            Spacer(minLength: 0)
+            if let duration = film.duration {
+                Text(duration).monospacedDigit()
+                    .padding(.horizontal, 6).padding(.vertical, 3)
+                    .background(.black.opacity(0.76), in: .rect(cornerRadius: 5))
+                    .fixedSize()
+            }
+        }
+        .font(.caption.weight(.medium)).foregroundStyle(.white)
+        .padding(5).allowsHitTesting(false)
     }
 }
 
 struct FilmCard: View {
     let film: Film
     let previewing: Bool
+    let featured: Bool
+    let tapLabel: String
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Color.clear.aspectRatio(1.63, contentMode: .fit)
+        VStack(alignment: .leading, spacing: 8) {
+            Color.clear.aspectRatio(16.0 / 9, contentMode: .fit)
                 .overlay { Cover(film: film); if previewing { ThumbnailPreview(film: film) } }
                 .clipped()
                 .overlay(alignment: .topLeading) {
-                    if previewing {
-                        Text("查看详情").font(.caption2.bold()).padding(5)
+                    if previewing || featured {
+                        Text(tapLabel).font(.caption2.bold()).foregroundStyle(.white).padding(5)
                             .background(.black.opacity(0.7), in: .capsule).padding(6)
                     }
                 }
-                .overlay(alignment: .bottomTrailing) {
-                    if let duration = film.duration {
-                        Text(duration).font(.caption2.monospacedDigit().bold())
-                            .padding(.horizontal, 5).padding(.vertical, 3)
-                            .background(.black.opacity(0.72), in: .rect(cornerRadius: 5))
-                            .padding(7)
-                    }
-                }
-                .clipShape(.rect(cornerRadius: 13))
-            Text(film.code).font(.caption2.monospaced().bold()).foregroundStyle(rose)
-                .lineLimit(1)
-            Text(film.title).font(.subheadline.weight(.medium)).lineLimit(2, reservesSpace: true)
+                .overlay(alignment: .bottom) { FilmCoverMetadata(film: film) }
+                .clipShape(.rect(cornerRadius: featured ? 12 : 6))
+            Text(film.title)
+                .font(featured ? .title3.weight(.semibold) : .subheadline)
+                .multilineTextAlignment(.leading).lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .contentShape(.rect)

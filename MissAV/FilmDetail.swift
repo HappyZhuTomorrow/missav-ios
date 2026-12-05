@@ -20,7 +20,7 @@ struct FilmDetail: View {
         self.original = film
         self.openDetail = openDetail
         self.openCollection = openCollection
-        _page = StateObject(wrappedValue: Catalog(url: film.url, page: .detail, titleHint: film.title))
+        _page = StateObject(wrappedValue: Catalog(url: film.url, page: .detail))
     }
 
     var body: some View {
@@ -34,12 +34,7 @@ struct FilmDetail: View {
                                 .frame(width: 60, height: 60)
                                 .background(.black.opacity(0.65), in: .circle)
                         }
-                        .overlay(alignment: .bottomTrailing) {
-                            if let duration = film.duration {
-                                Text(duration).font(.caption.monospacedDigit().bold()).padding(5)
-                                    .background(.black.opacity(0.75), in: .rect(cornerRadius: 4)).padding(8)
-                            }
-                        }
+                        .overlay(alignment: .bottom) { FilmCoverMetadata(film: film) }
                 }
                 .buttonStyle(.plain).foregroundStyle(.white).accessibilityLabel("播放影片")
                 VStack(alignment: .leading, spacing: 14) {
@@ -84,7 +79,7 @@ struct FilmDetail: View {
         .onAppear { page.activate() }
         .onDisappear { page.deactivate() }
         .onChange(of: page.state) { _, state in if state == .ready { showingSite = false } }
-        .onChange(of: page.metadata?.title) { _, _ in library.updateTitles(from: [film] + page.films) }
+        .onChange(of: page.metadata?.title) { _, _ in library.updateMetadata(from: [film] + page.films) }
         .sheet(isPresented: $showingSite) {
             NavigationStack {
                 SiteView(webView: page.webView).navigationTitle("站点验证").navigationBarTitleDisplayMode(.inline)

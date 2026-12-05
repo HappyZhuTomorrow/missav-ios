@@ -5,14 +5,38 @@ import WebKit
 struct Film: Identifiable, Hashable, Codable {
     let url: URL
     var title: String
+    var badges: [String]
     let cover: URL?
     let preview: URL?
-    let duration: String?
+    var duration: String?
     let group: String
 
     var id: URL { url }
     var code: String { url.lastPathComponent.uppercased() }
     var libraryKey: String { url.lastPathComponent.lowercased() }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        url = try values.decode(URL.self, forKey: .url)
+        cover = try values.decodeIfPresent(URL.self, forKey: .cover)
+        preview = try values.decodeIfPresent(URL.self, forKey: .preview)
+        group = try values.decode(String.self, forKey: .group)
+        title = try values.decode(String.self, forKey: .title)
+        if let labels = try values.decodeIfPresent([String].self, forKey: .badges) {
+            badges = labels
+            duration = try values.decodeIfPresent(String.self, forKey: .duration)
+        } else {
+            // Older saved cards could contain hidden labels and a neighbouring film's duration.
+            badges = []
+            duration = nil
+            let label = #"(?:中文字幕|英文字幕|中字|中文配音|[无無][码碼](?:影片|流出|破解)?|破[坏壞]版?|破解(?:流出)?|流出|[无無]修正|有[码碼]|[独獨]家|高清|4K|VR)"#
+            title = title.replacingOccurrences(of: #"^(?:(?:【\#(label)】|\[\#(label)\])\s*)+"#,
+                                               with: "", options: .regularExpression)
+            if title.isEmpty || title.range(of: #"^(?:\#(label)\s*)+$"#, options: .regularExpression) != nil {
+                title = url.lastPathComponent.uppercased()
+            }
+        }
+    }
 }
 
 struct CatalogLink: Decodable, Hashable, Identifiable {
@@ -90,20 +114,16 @@ final class Catalog: WebSession, ObservableObject {
     private var action: URL?
     private var field: String?
     private let page: CatalogPage
-    private let titleHint: String
     private var reading: Task<Void, Never>?
     private var active = false
     private let extractor = Bundle.main.url(forResource: "Catalog", withExtension: "js")
         .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
 
-    init(url: URL = Site.home, page: CatalogPage = .listing, titleHint: String = "") {
+    init(url: URL = Site.home, page: CatalogPage = .listing) {
         self.page = page
-        self.titleHint = titleHint
         super.init(entry: url)
-        if page == .detail || page == .actors || page == .home {
-            webView.frame.size = CGSize(width: 390, height: 780)
-            webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
-        }
+        webView.frame.size = CGSize(width: 390, height: 780)
+        webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
     }
 
     var isRecommendationFeed: Bool { page == .home }
@@ -209,11 +229,7 @@ final class Catalog: WebSession, ObservableObject {
             var pollsWithoutMore = 0
             while !Task.isCancelled {
                 guard let self else { return }
-                if let raw = try? await self.webView.callAsyncJavaScript(
-                    "return (\(extractor))(mode, titleHint)",
-                    arguments: ["mode": self.page.rawValue, "titleHint": self.titleHint],
-                    in: nil, contentWorld: .defaultClient
-                ) as? String,
+                if let raw = try? await self.evaluate("(\(extractor))('\(self.page.rawValue)')") as? String,
                    let listing = try? JSONDecoder().decode(Listing.self, from: Data(raw.utf8)), !Task.isCancelled {
                     let films = listing.films.filter { Site.allows($0.url) }
                     if self.page == .home, let recommendations = listing.home {

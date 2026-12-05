@@ -28,14 +28,10 @@ struct FilmTile: View {
                 openDetail(film)
             }
         } label: {
-            if featured {
-                HeroCard(film: film, previewing: previewing, tapLabel: tapLabel)
-            } else {
-                FilmCard(film: film, previewing: previewing)
-            }
+            FilmCard(film: film, previewing: previewing, featured: featured, tapLabel: tapLabel)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(tapLabel + "，" + film.title)
+        .accessibilityLabel(([tapLabel, film.title] + film.badges + [film.duration].compactMap { $0 }).joined(separator: "，"))
         .accessibilityAction(named: "查看详情") { stop(); openDetail(film) }
         .contextMenu {
             Button("查看详情", systemImage: "info.circle") { stop(); openDetail(film) }
