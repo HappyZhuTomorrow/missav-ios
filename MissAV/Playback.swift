@@ -30,12 +30,14 @@ final class Playback: WebSession, ObservableObject {
         resolving = Task { [weak self] in
             let script = """
             (() => {
-              for (const video of document.querySelectorAll('video')) {
-                const sources = [video.currentSrc, video.src, ...Array.from(video.querySelectorAll('source'), s => s.src)];
-                const direct = sources.find(s => /^https?:/.test(s));
-                if (direct) return direct;
-              }
-              return '';
+              const videos = [...document.querySelectorAll('video')].filter(v =>
+                !v.closest('a[href], .thumbnail, [class*="preview"], [class*="trailer"]'));
+              const area = v => v.clientWidth * v.clientHeight;
+              const main = videos.find(v => v.matches('video#player, #player video, .plyr video, .video-js video'))
+                || videos.sort((a, b) => area(b) - area(a))[0];
+              if (!main) return '';
+              const sources = [main.currentSrc, main.src, ...Array.from(main.querySelectorAll('source'), s => s.src)];
+              return sources.find(s => /^https?:/.test(s) && !/(?:preview|trailer)[.-]/i.test(s)) || '';
             })()
             """
             for _ in 0..<8 {

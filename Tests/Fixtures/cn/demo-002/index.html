@@ -1,1 +1,23 @@
-<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><button onclick="this.hidden=true;document.querySelector('video').src='/media/clip.m3u8';document.querySelector('video').play()">开始网页播放</button><video playsinline controls ontimeupdate="if(this.currentTime>0.2)document.querySelector('output').textContent='网页影片正在播放'"></video><output></output>
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<button id="play" style="min-height:48px">开始网页播放</button>
+<video playsinline controls style="display:block;width:100%"></video>
+<script>
+  const video = document.querySelector("video");
+  let reported = false;
+  function report(message) {
+    fetch("/playback-event", {method: "POST", body: message});
+  }
+  document.querySelector("#play").onclick = () => {
+    video.src = "/media/clip.m3u8";
+    video.play().catch(e => report(e.name + ": " + e.message));
+  };
+  video.ontimeupdate = () => {
+    if (!reported && video.currentTime > 0.25) {
+      reported = true;
+      report("playing");
+    }
+  };
+  video.onerror = () => report("Media error " + video.error.code);
+</script>

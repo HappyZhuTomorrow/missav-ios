@@ -2,7 +2,7 @@ import XCTest
 
 final class MissAVUITests: XCTestCase {
     @MainActor
-    func testOpenFilmPlayAndReturn() throws {
+    func testOpenFilmPlayAndReturn() async throws {
         let app = XCUIApplication()
         app.launchEnvironment["MISSAV_FIXTURE"] = "1"
         app.launch()
@@ -12,7 +12,7 @@ final class MissAVUITests: XCTestCase {
         let status = app.descendants(matching: .any).matching(identifier: "playbackStatus").firstMatch
         let playing = NSPredicate { _, _ in status.exists && status.label.contains("正在播放") }
         let expectation = XCTNSPredicateExpectation(predicate: playing, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 25), .completed)
+        await fulfillment(of: [expectation], timeout: 25)
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(hero.waitForExistence(timeout: 8))
 
@@ -20,7 +20,15 @@ final class MissAVUITests: XCTestCase {
         let webPlay = app.webViews.buttons["开始网页播放"]
         XCTAssertTrue(webPlay.waitForExistence(timeout: 12))
         webPlay.tap()
-        XCTAssertTrue(app.webViews.staticTexts["网页影片正在播放"].waitForExistence(timeout: 15))
+        let endpoint = URL(string: "http://127.0.0.1:8931/playback-event")!
+        var event = "waiting"
+        for _ in 0..<30 {
+            let (bytes, _) = try await URLSession.shared.data(from: endpoint)
+            event = String(decoding: bytes, as: UTF8.self)
+            if event != "waiting" { break }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        XCTAssertEqual(event, "playing", "The webpage must report an advancing media playhead.")
     }
 
     @MainActor
