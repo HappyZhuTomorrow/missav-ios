@@ -10,6 +10,7 @@ struct FilmSource {
     let cors: Bool
     let origins: Set<String>
     let cookies: [HTTPCookie]
+    let playlists: Set<URL>
 
     static func origin(_ url: URL) -> String {
         guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: true) else { return "" }
@@ -84,13 +85,17 @@ final class MediaSessionRelay: NSObject, URLSessionDataDelegate, @unchecked Send
     private var starting: CheckedContinuation<URL, Error>?
     private var routes: [String: URL] = [:]
     private var names: [URL: String] = [:]
+    private var playlists: Set<URL>
     private var peers: [ObjectIdentifier: NWConnection] = [:]
     private var transfers: [Int: Transfer] = [:]
     private var peerTasks: [ObjectIdentifier: URLSessionTask] = [:]
     private var port: UInt16 = 0
     private let uriPattern = try! NSRegularExpression(pattern: #"(?<![A-Z0-9-])URI="([^"]+)""#)
 
-    init(source: FilmSource) { self.source = source }
+    init(source: FilmSource) {
+        self.source = source
+        playlists = source.playlists
+    }
 
     func start() async throws -> URL {
         try await withCheckedThrowingContinuation { reply in
@@ -156,7 +161,7 @@ final class MediaSessionRelay: NSObject, URLSessionDataDelegate, @unchecked Send
         if let existing = names[remote] { route = existing }
         else {
             guard routes.count < 65536 else { throw URLError(.dataLengthExceedsMaximum) }
-            let ext = remote.pathExtension
+            let ext = playlists.contains(remote) ? "m3u8" : remote.pathExtension
             let suffix = !ext.isEmpty && ext.count <= 8 && ext.allSatisfy { $0.isLetter || $0.isNumber } ? "." + ext : ""
             route = "/\(token)/\(routes.count)\(suffix)"
             names[remote] = route
@@ -207,7 +212,8 @@ final class MediaSessionRelay: NSObject, URLSessionDataDelegate, @unchecked Send
         }
         guard fields["host"] == "127.0.0.1:\(port)" else { return fail(peer, 403) }
         let method = String(first[0])
-        let range = remote.pathExtension.lowercased() == "m3u8" ? nil : fields["range"]
+        let isManifest = playlists.contains(remote) || remote.pathExtension.lowercased() == "m3u8"
+        let range = isManifest ? nil : fields["range"]
         let request = source.request(remote, method: method, range: range)
         let task = session.dataTask(with: request)
         transfers[task.taskIdentifier] = Transfer(peer, isHead: method == "HEAD")
@@ -232,13 +238,15 @@ final class MediaSessionRelay: NSObject, URLSessionDataDelegate, @unchecked Send
             fail(transfer.peer, (400..<600).contains(http.statusCode) ? http.statusCode : 502)
             return completionHandler(.cancel)
         }
-        transfer.manifest = http.url?.pathExtension.lowercased() == "m3u8" ||
+        transfer.manifest = dataTask.originalRequest?.url.map { playlists.contains($0) } == true ||
+            http.url?.pathExtension.lowercased() == "m3u8" ||
             http.mimeType?.lowercased().contains("mpegurl") == true
         if !transfer.manifest || transfer.isHead {
             var fields = [String: String]()
             for name in ["Content-Type", "Accept-Ranges", "Content-Range"] {
                 fields[name] = http.value(forHTTPHeaderField: name)
             }
+            if transfer.manifest { fields["Content-Type"] = "application/vnd.apple.mpegurl" }
             if !transfer.manifest && http.value(forHTTPHeaderField: "Content-Encoding") == nil {
                 fields["Content-Length"] = http.value(forHTTPHeaderField: "Content-Length")
             }
@@ -272,7 +280,8 @@ final class MediaSessionRelay: NSObject, URLSessionDataDelegate, @unchecked Send
             return
         }
         if t.manifest && !t.isHead {
-            guard let text = String(data: t.body, encoding: .utf8), text.hasPrefix("#EXTM3U"),
+            guard let text = String(data: t.body, encoding: .utf8)?.trimmingCharacters(in: CharacterSet(charactersIn: "\u{FEFF}")),
+                  text.hasPrefix("#EXTM3U"),
                   let body = try? rewrite(text, base: base) else { return fail(t.peer, 502) }
             sendHeaders(t.peer, code: 200, fields: ["Content-Type": "application/vnd.apple.mpegurl", "Content-Length": String(body.count)])
             t.peer.send(content: body, completion: .idempotent)
@@ -281,19 +290,28 @@ final class MediaSessionRelay: NSObject, URLSessionDataDelegate, @unchecked Send
     }
 
     private func rewrite(_ text: String, base: URL) throws -> Data {
-        func address(_ value: String) throws -> String {
+        func address(_ value: String, playlist: Bool) throws -> String {
             guard !value.contains("{$"), let url = URL(string: value, relativeTo: base)?.absoluteURL else { throw URLError(.badURL) }
             if ["skd", "data"].contains(url.scheme) { return value }
+            if playlist { playlists.insert(url) }
             return try localURL(url).absoluteString
         }
+        var nextIsVariant = false
         let lines = try text.split(whereSeparator: \.isNewline).map { raw -> String in
             let line = raw.trimmingCharacters(in: .whitespaces)
-            guard line.hasPrefix("#") else { return try address(line) }
+            if line.isEmpty { return line }
+            guard line.hasPrefix("#") else {
+                defer { nextIsVariant = false }
+                return try address(line, playlist: nextIsVariant)
+            }
+            if line.hasPrefix("#EXT-X-STREAM-INF:") { nextIsVariant = true }
             guard line.contains("URI=\"") else { return line }
+            let child = line.hasPrefix("#EXT-X-MEDIA:") || line.hasPrefix("#EXT-X-I-FRAME-STREAM-INF:") ||
+                line.hasPrefix("#EXT-X-RENDITION-REPORT:")
             let out = NSMutableString(string: line)
             for match in uriPattern.matches(in: line, range: NSRange(location: 0, length: out.length)).reversed() {
                 let range = match.range(at: 1)
-                out.replaceCharacters(in: range, with: try address(out.substring(with: range)))
+                out.replaceCharacters(in: range, with: try address(out.substring(with: range), playlist: child))
             }
             return out as String
         }

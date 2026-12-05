@@ -21,13 +21,14 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
     private var failureObserver: NSObjectProtocol?
 
     init(entry: URL) {
-        super.init(entry: entry)
-        // This off-screen document only resolves media metadata in the user's site session.
+        super.init(entry: entry, autoplay: true)
+        // Only AVPlayer presents media. WebKit may briefly initialize the selected film muted.
         webView.frame.size = CGSize(width: 390, height: 700)
-        if let url = Bundle.main.url(forResource: "FilmMedia", withExtension: "js"),
-           let source = try? String(contentsOf: url, encoding: .utf8) {
-            let script = WKUserScript(source: source, injectionTime: .atDocumentEnd,
-                                      forMainFrameOnly: false, in: .defaultClient)
+        let scripts: [(String, WKContentWorld)] = [("PlaylistObserver", .page), ("FilmMedia", .defaultClient)]
+        for (name, world) in scripts {
+            guard let url = Bundle.main.url(forResource: name, withExtension: "js"),
+                  let source = try? String(contentsOf: url, encoding: .utf8) else { continue }
+            let script = WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: world)
             webView.configuration.userContentController.addUserScript(script)
         }
     }
@@ -42,9 +43,9 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard active, mode == .loading, !message.frameInfo.isMainFrame,
-              let location = message.body as? String, let url = URL(string: location),
-              ["https", "http"].contains(url.scheme), frames.count < 64 else { return }
-        frames[location.components(separatedBy: "#")[0]] = message.frameInfo
+              let slot = message.body as? String, UUID(uuidString: slot) != nil,
+              frames[slot] != nil || frames.count < 64 else { return }
+        frames[slot] = message.frameInfo
     }
 
     override func began() {
@@ -54,32 +55,39 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
         status = "正在读取片源"
         let current = generation
         timeout = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(30))
+            try? await Task.sleep(for: .seconds(40))
             guard let self, !Task.isCancelled, self.generation == current, self.source == nil else { return }
             self.showError("站点未及时返回片源，请稍后重试。")
         }
     }
 
-    private func inspect() async -> [String: Any]? {
+    private func inspect(stage: String) async -> [String: Any]? {
         var frame: WKFrameInfo?
         for _ in 0..<4 {
-            let value = try? await webView.evaluateJavaScript("window.missavFilm?.inspect()", in: frame,
-                                                               contentWorld: .defaultClient) as? [String: Any]
+            let records = try? await webView.evaluateJavaScript("window.__missavObservedHLS?.() || []", in: frame,
+                                                                 contentWorld: .page) as? [[String: Any]]
+            guard !Task.isCancelled else { return nil }
+            let value = try? await webView.callAsyncJavaScript("return window.missavFilm?.inspect(records, stage)",
+                arguments: ["records": records ?? [], "stage": stage], in: frame, contentWorld: .defaultClient) as? [String: Any]
             guard value?["kind"] as? String == "frame" else { return value }
-            guard let key = value?["url"] as? String, let child = frames[key.components(separatedBy: "#")[0]] else { return nil }
+            guard let slot = value?["slot"] as? String, let child = frames[slot] else { return nil }
             frame = child
         }
         return nil
     }
 
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { loaded() }
+
     override func loaded() {
-        guard active, source == nil else { return }
-        resolving?.cancel()
+        guard active, mode == .loading, source == nil, resolving == nil else { return }
         let current = generation
         resolving = Task { [weak self] in
-            for _ in 0..<36 {
+            var primed = false
+            for attempt in 0..<60 {
                 guard let self, !Task.isCancelled, self.active, self.generation == current else { return }
-                let value = await self.inspect()
+                if attempt == 5 { self.status = "正在从当前会话查找 HLS 播放列表" }
+                let stage = attempt < 5 ? "passive" : (primed ? "load" : "prepare")
+                let value = await self.inspect(stage: stage)
                 guard !Task.isCancelled, self.generation == current else { return }
                 switch value?["kind"] as? String {
                 case "gate":
@@ -88,14 +96,15 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
                 case "protected":
                     self.showError("此片源需要站点授权的内容许可证，当前无法交给系统播放器。")
                     return
-                case "browserOnly":
-                    self.showError("此片源只提供浏览器媒体流，无法交给系统播放器。")
-                    return
+                case "prime":
+                    await self.webView.setAllMediaPlaybackSuspended(false)
+                    primed = true
                 case "media":
                     if let value, let source = await self.makeSource(value),
                        !Task.isCancelled, self.generation == current {
                         self.timeout?.cancel()
                         self.source = source
+                        self.webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
                         self.frames.removeAll()
                         let cookies = source.cookies.filter { cookie in
                             let domain = cookie.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
@@ -105,9 +114,11 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
                             return (host == domain || (cookie.domain.hasPrefix(".") && host.hasSuffix("." + domain))) &&
                                 (urlPath == cookie.path || urlPath.hasPrefix(prefix)) && (!cookie.isSecure || source.url.scheme == "https")
                         }
-                        self.install(AVURLAsset(url: source.url, options: [
+                        var options: [String: Any] = [
                             AVURLAssetHTTPCookiesKey: cookies, AVURLAssetHTTPUserAgentKey: source.userAgent
-                        ]), resumeAt: 0)
+                        ]
+                        if source.playlists.contains(source.url) { options[AVURLAssetOverrideMIMETypeKey] = "application/vnd.apple.mpegurl" }
+                        self.install(AVURLAsset(url: source.url, options: options), resumeAt: 0)
                         return
                     }
                 default: break
@@ -115,7 +126,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
                 try? await Task.sleep(for: .milliseconds(400))
             }
             guard let self, !Task.isCancelled, self.active, self.generation == current else { return }
-            self.showError("站点未提供可由系统播放器读取的影片地址。")
+            self.showError("在当前会话中未找到可由系统播放器读取的 HLS 播放列表或影片地址。")
         }
     }
 
@@ -131,9 +142,10 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
             return (cookie.expiresDate.map { $0 > Date() } ?? true) &&
                 hosts.contains { $0 == domain || (cookie.domain.hasPrefix(".") && $0.hasSuffix("." + domain)) }
         }
+        let playlists = Set((value["playlists"] as? [String] ?? []).compactMap(URL.init(string:)))
         let result = FilmSource(url: url, page: page, userAgent: userAgent,
                                 referrerPolicy: value["policy"] as? String ?? "strict-origin-when-cross-origin",
-                                cors: value["cors"] as? Bool ?? false, origins: origins, cookies: cookies)
+                                cors: value["cors"] as? Bool ?? false, origins: origins, cookies: cookies, playlists: playlists)
         return result.permits(url) ? result : nil
     }
 
@@ -225,6 +237,8 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler {
     private func reset() {
         generation += 1
         resolving?.cancel()
+        resolving = nil
+        webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
         removeItem()
         relay?.stop()
         relay = nil
