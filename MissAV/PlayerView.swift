@@ -191,8 +191,24 @@ struct PlaybackVerification: ViewModifier {
                                 VStack(alignment: .leading, spacing: 6) {
                                     Text(session.handoffMessage ?? "影片开始播放后，可点右上角切回原生播放器。")
                                         .font(.footnote)
-                                    Link("用浏览器打开影片", destination: session.entry)
-                                        .font(.subheadline)
+                                        .lineLimit(5)
+                                        .textSelection(.enabled)
+                                    if let report = session.webPlaylistReport {
+                                        Text(report).font(.caption).foregroundStyle(.secondary)
+                                            .lineLimit(4)
+                                            .textSelection(.enabled)
+                                    }
+                                    HStack {
+                                        Link("用浏览器打开影片", destination: session.entry)
+                                        Spacer()
+                                        if session.handoffMessage != nil || session.webPlaylistReport != nil {
+                                            Button("复制诊断") {
+                                                UIPasteboard.general.string = [session.site.filmID(for: session.entry),
+                                                    session.handoffMessage, session.webPlaylistReport]
+                                                    .compactMap { $0 }.joined(separator: "\n")
+                                            }
+                                        }
+                                    }.font(.subheadline)
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal).padding(.vertical, 8)

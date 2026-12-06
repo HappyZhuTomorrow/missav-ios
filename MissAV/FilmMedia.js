@@ -69,8 +69,10 @@
         frame.contentWindow.postMessage(prefix + slot, "*");
         return {kind: "frame", slot};
       }
+      if (stage === "diagnostics") return {kind: "missing"};
       if (stage !== "checkAccess" && (hanimePage || (!document.querySelector(widget) && window === window.top && !records.some(r => r.body)))) return {kind: "missing"};
     }
+    if (stage === "diagnostics") return {kind: "diagnostics"};
     if (stage === "checkAccess") {
       if (main && mutedForPreparation.has(main)) {
         main.muted = mutedForPreparation.get(main);
@@ -93,12 +95,12 @@
     const direct = handoff && main.currentSrc ? mediaURL(main.currentSrc) :
       main && [main.currentSrc, ...[...main.querySelectorAll("source[src]")].filter(s =>
         !s.type || main.canPlayType(s.type)).map(s => s.src), main.src].map(mediaURL).find(Boolean);
-    if (waiting && !direct) return {kind: waiting};
     const observed = performance.getEntriesByType("resource").filter(e =>
       ["fetch", "xmlhttprequest", "video", "other"].includes(e.initiatorType) && !(e.responseStatus >= 400));
     const requestedOrigins = new Set(observed.map(e => mediaURL(e.name)).filter(Boolean).map(u => new URL(u).origin));
-    const candidates = Array.isArray(records) ? records.slice(0, 48) : [];
-    const known = new Set(candidates.flatMap(r => [r.url, r.requested]));
+    const rejected = new Set(records.filter(r => r.rejected).map(r => r.url));
+    const candidates = records.filter(r => !r.rejected && !rejected.has(r.url) && !rejected.has(r.requested)).slice(0, 48);
+    const known = new Set([...rejected, ...candidates.flatMap(r => [r.url, r.requested])]);
     for (const e of observed) {
       const url = mediaURL(e.name);
       if (url && !known.has(url) && /\.m3u8$/i.test(new URL(url).pathname)) {
@@ -107,6 +109,8 @@
       }
     }
     const manifest = pickManifest(candidates, direct, !!main);
+    if (rejected.has(direct) || (main && !direct && !candidates.length && rejected.size)) return {kind: "unavailablePlaylist"};
+    if (waiting && !direct) return {kind: waiting};
     const chosen = direct && direct !== manifest?.requested && direct !== manifest?.url ? null : manifest;
     if (chosen?.protected) return {kind: "protected"};
     // Keep the actual GET entry point when the page followed a redirect to a per-session manifest.

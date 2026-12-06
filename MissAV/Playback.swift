@@ -21,6 +21,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
     @Published private(set) var siteRecovery: SiteRecovery?
     @Published private(set) var preparingHandoff = false
     @Published private(set) var handoffMessage: String?
+    @Published private(set) var webPlaylistReport: String?
     @Published private(set) var episodes: [Film] = []
     private var visitedSitePage: SiteRecovery?
     private var webMediaSuspended = false
@@ -109,6 +110,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
     }
 
     override func began() {
+        webPlaylistReport = nil
         if preparingHandoff, source != nil { cancelSiteHandoff("网页已重新载入，请在当前影片页再试。") }
         guard active, source == nil, mode == .loading else { return }
         reset()
@@ -124,12 +126,20 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
     private func inspect(stage: String) async -> [String: Any]? {
         var frame: WKFrameInfo?
         for _ in 0..<4 {
-            let records = try? await webView.evaluateJavaScript("window.__missavObservedHLS?.() || []", in: frame,
-                                                                 contentWorld: .page) as? [[String: Any]]
+            var records: [[String: Any]] = []
+            if stage != "diagnostics" {
+                records = (try? await webView.evaluateJavaScript("window.__missavObservedHLS?.() || []", in: frame,
+                                                                  contentWorld: .page) as? [[String: Any]]) ?? []
+            }
             guard !Task.isCancelled else { return nil }
             let value = try? await webView.callAsyncJavaScript("return window.missavFilm?.inspect(records, stage, site)",
-                arguments: ["records": records ?? [], "stage": stage, "site": site.rawValue],
+                arguments: ["records": records, "stage": stage, "site": site.rawValue],
                 in: frame, contentWorld: .defaultClient) as? [String: Any]
+            if stage == "diagnostics", value?["kind"] as? String == "diagnostics" {
+                let report = try? await webView.evaluateJavaScript("window.__missavPlaylistReport?.() || ''", in: frame,
+                                                                    contentWorld: .page) as? String
+                return ["report": String((report ?? "").prefix(700))]
+            }
             guard value?["kind"] as? String == "frame" else { return value }
             guard let slot = value?["slot"] as? String, let child = frames[slot] else { return nil }
             frame = child
@@ -160,6 +170,18 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
             // Initialize the site's player in the foreground after the failed media load.
             // Reopening the sheet keeps any source the user selected there.
             if firstVisit { refreshSitePlayer() }
+            while active, siteRecovery == recovery, !Task.isCancelled {
+                let revision = documentRevision
+                if hasCommittedDocument, site.isSameFilm(webView.url, as: entry) {
+                    let report = await inspect(stage: "diagnostics")?["report"] as? String
+                    guard !Task.isCancelled, active, siteRecovery == recovery else { return false }
+                    if hasCommittedDocument, documentRevision == revision {
+                        let text = report.map { $0.isEmpty ? "当前影片页尚未观察到播放列表请求。" : $0 }
+                        if webPlaylistReport != text { webPlaylistReport = text }
+                    }
+                }
+                do { try await Task.sleep(for: .seconds(2)) } catch { break }
+            }
             return false
         }
         while active && siteRecovery == recovery && !Task.isCancelled {
@@ -197,6 +219,13 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
                 case "protected":
                     self.siteRecovery = nil
                     self.showError("此片源需要站点授权的内容许可证，当前无法交给系统播放器。")
+                    return
+                case "unavailablePlaylist":
+                    let report = await self.inspect(stage: "diagnostics")?["report"] as? String
+                    guard !Task.isCancelled, self.generation == current else { return }
+                    if let report, !report.isEmpty { self.lastFailure = report }
+                    self.siteRecovery = self.excerptLength == nil ? .webPlayback : nil
+                    self.showError("网页请求的播放列表未返回可用的 HLS 内容。")
                     return
                 case "prime":
                     await withCheckedContinuation { (ready: CheckedContinuation<Void, Never>) in
@@ -283,14 +312,10 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
                             self.cancelSiteHandoff("网页已离开刚才的影片，请返回影片页后再试。")
                             return
                         }
-                        self.preparingHandoff = false
-                        self.handoffMessage = nil
-                        self.lastFailure = nil
-                        self.refreshedAfterDenial = true
                         self.setWebMediaSuspended(true)
+                        self.handoffMessage = "原生播放器已就绪，正在从网页进度开始播放…"
                     }
-                    self.siteRecovery = nil
-                    self.mode = .native
+                    if !self.preparingHandoff || !self.wantsPlayback { self.enterNativePlayback() }
                     if seconds.isFinite && seconds > 0.5 {
                         self.performSeek(to: seconds, restoring: true)
                     } else {
@@ -307,12 +332,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
                 guard let self, self.player.currentItem === item else { return }
                 switch player.timeControlStatus {
                 case .playing:
-                    self.wantsPlayback = true
-                    if self.playingSince == nil { self.playingSince = Date() }
-                    self.timeout?.cancel()
-                    self.status = "正在播放"
-                    self.playing = true
-                    self.hasPlayed = true
+                    self.didStartPlaying()
                 case .paused:
                     if self.usingSystemControls, item.status == .readyToPlay, self.playing {
                         self.wantsPlayback = false
@@ -331,6 +351,30 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
         }
         player.replaceCurrentItem(with: item)
         armTimeout(for: item)
+    }
+
+    private func enterNativePlayback() {
+        if preparingHandoff {
+            preparingHandoff = false
+            handoffMessage = nil
+            lastFailure = nil
+            refreshedAfterDenial = true
+        }
+        siteRecovery = nil
+        mode = .native
+    }
+
+    private func didStartPlaying() {
+        if preparingHandoff {
+            guard pendingSeek == nil else { return }
+            enterNativePlayback()
+        }
+        wantsPlayback = true
+        if playingSince == nil { playingSince = Date() }
+        timeout?.cancel()
+        status = "正在播放"
+        playing = true
+        hasPlayed = true
     }
 
     private func updateTimeline() {
@@ -375,6 +419,9 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
                 }
                 self.pendingSeek = nil
                 self.updateTimeline()
+                if self.preparingHandoff && self.player.timeControlStatus == .playing {
+                    self.didStartPlaying()
+                }
             }
         }
     }
@@ -480,6 +527,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
                     case "buffering": message = "网页播放器仍在加载影片，画面开始播放后可以切换。"
                     case "waitingForPlay": message = "请先点网页内的播放键，等影片开始播放后再切换。"
                     case "webOnly": message = "网页已加载影片，但没有可交给原生播放器的地址。可以继续在网页中观看。"
+                    case "unavailablePlaylist": message = "网页请求的播放列表未返回可用的 HLS 内容。"
                     default: break
                     }
                 }
@@ -496,6 +544,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
         resolving = nil
         removeItem()
         source = nil
+        if active, siteRecovery == .webPlayback { setWebMediaSuspended(false) }
         handoffMessage = message
     }
 
@@ -535,7 +584,8 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
         timeout = Task { [weak self] in
             try? await Task.sleep(for: .seconds(30))
             guard let self, !Task.isCancelled, self.player.currentItem === item,
-                  item.status == .unknown || (self.wantsPlayback && self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate) else { return }
+                  item.status == .unknown || (self.wantsPlayback && (self.preparingHandoff ||
+                      self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate)) else { return }
             let now = item.currentTime().seconds
             if now > start + 0.25 || self.bufferedEnd(for: item, at: start) > buffered + 0.25 {
                 self.armTimeout(for: item)
@@ -543,6 +593,43 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
                 self.recover(item, detail: "缓冲连续 30 秒没有进展")
             }
         }
+    }
+
+    private func handoffFailure(_ item: AVPlayerItem, error: NSError?, detail: String?, source: FilmSource) -> String {
+        var reasons: [String] = []
+        func append(_ text: String) {
+            if !reasons.contains(text) { reasons.append(text) }
+        }
+        for first in [error, item.error as NSError?].compactMap({ $0 }) {
+            var next: NSError? = first
+            for _ in 0..<5 {
+                guard let current = next else { break }
+                var text = "\(current.domain) \(current.code)"
+                if current.domain == NSURLErrorDomain || current.domain == AVFoundationErrorDomain {
+                    // Use the system explanation for this code without copying a signed URL from userInfo.
+                    text += "（" + NSError(domain: current.domain, code: current.code).localizedDescription + "）"
+                }
+                append(text)
+                next = current.userInfo[NSUnderlyingErrorKey] as? NSError
+            }
+        }
+        for event in (item.errorLog()?.events ?? []).suffix(3) {
+            var text = "播放器日志 \(event.errorDomain) \(event.errorStatusCode)"
+            if let raw = event.uri, let url = URL(string: raw), let host = url.host {
+                let playlist = source.playlists.contains(url) || url.pathExtension.lowercased() == "m3u8"
+                text += "（\(host) · " + (playlist ? "播放列表" : "媒体资源") + "）"
+            }
+            if let comment = event.errorComment?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !comment.isEmpty, comment.count <= 180,
+               comment.range(of: #"(?i)[/?=&@\\\r\n]|cookie|authorization|token|[a-z0-9_-]{28,}"#,
+                             options: .regularExpression) == nil {
+                text += " " + comment
+            }
+            append(text)
+        }
+        if let detail { append(detail) }
+        if reasons.isEmpty { return "AVPlayer 未提供错误码。" }
+        return reasons.joined(separator: " → ")
     }
 
     private func recover(_ item: AVPlayerItem, error: NSError? = nil, detail: String? = nil) {
@@ -561,7 +648,8 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
             } else {
                 reason = "原生播放器未能载入当前片源。"
             }
-            cancelSiteHandoff(reason + "可以继续在网页中观看。")
+            let diagnostic = handoffFailure(item, error: error, detail: detail, source: source)
+            cancelSiteHandoff(reason + "\n" + diagnostic)
             return
         }
         lastFailure = upstream?.reason ?? cause.map { "\($0.domain) \($0.code)" }
