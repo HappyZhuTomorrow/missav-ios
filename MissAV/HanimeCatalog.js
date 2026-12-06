@@ -6,7 +6,6 @@
     /^(just a moment|请稍候|請稍候)/i.test(document.title) ||
     [...document.querySelectorAll('dialog[open], [role="dialog"], .modal.show, .modal.in')].some(el =>
       el.getClientRects().length && /18\s*(?:歲|岁|\+)|age verification|年龄验证|年齡驗證/i.test(el.textContent));
-  if (gate) return JSON.stringify({films: [], gate: true});
 
   // Resolve sibling routes against the document, including on the local fixture server.
   const watch = new URL("watch", location.href);
@@ -25,6 +24,57 @@
     const url = webURL(link.href);
     return url?.origin === location.origin && url.pathname === target.pathname ? url : null;
   }
+
+  // Hanime1 uses data-href on newer playlist rows and watch links on older cards.
+  const playlistSelector = "#playlist-scroll";
+  function readEpisodes() {
+    const episodes = new Map();
+    for (const list of document.querySelectorAll(playlistSelector)) for (const row of list.children) {
+      const candidates = [row.dataset.href, row.getAttribute("href"),
+        ...Array.from(row.querySelectorAll("a[href]"), link => link.href)];
+      let id;
+      for (const candidate of candidates) {
+        const url = webURL(candidate);
+        if (url?.origin !== watch.origin || url.pathname !== watch.pathname) continue;
+        const ids = url.searchParams.getAll("v");
+        if (ids.length === 1 && /^\d+$/.test(ids[0])) { id = ids[0]; break; }
+      }
+      if (!id && row.classList.contains("videos-scroll")) id = current.searchParams.get("v");
+      if (!id || !/^\d+$/.test(id) || episodes.has(id)) continue;
+      const img = row.querySelector("img.main-thumb, img[alt]:not([alt=''])") || row.querySelector("img");
+      const title = text(row.querySelector(".video-title, .card-mobile-title, .title")?.textContent) ||
+        text(img?.alt) || text(row.title) || (row.matches("a") ? text(row.textContent) : "");
+      if (!title) continue;
+      const url = new URL(watch);
+      url.searchParams.set("v", id);
+      const cover = webURL(img?.dataset.src || img?.getAttribute("src"));
+      const duration = text(row.querySelector(".duration, .card-mobile-duration")?.textContent)
+        .match(/\b(?:\d{1,2}:)?\d{1,3}:\d{2}\b/)?.[0];
+      episodes.set(id, {url: url.href, title, cover: cover?.href, duration, badges: [], group: "Hanime1"});
+    }
+    return [...episodes.values()];
+  }
+
+  function observeEpisodes(notify) {
+    if (window.__hanimeEpisodeObserver) return;
+    const containsList = node => node.nodeType === 1 && (node.matches(playlistSelector) || node.querySelector(playlistSelector));
+    let timer;
+    window.__hanimeEpisodeObserver = new MutationObserver(changes => {
+      if (timer || !changes.some(change => change.target.parentElement?.closest(playlistSelector) ||
+        change.target.matches?.(playlistSelector) || [...change.addedNodes, ...change.removedNodes].some(containsList))) return;
+      timer = setTimeout(() => { timer = null; notify(); }, 120);
+    });
+    window.__hanimeEpisodeObserver.observe(document.documentElement, {subtree: true, childList: true,
+      characterData: true, attributes: true, attributeFilter: ["data-href", "href", "alt", "src", "data-src"]});
+  }
+
+  if (mode === "observeEpisodes" && location.pathname === watch.pathname) {
+    const send = () => window.webkit?.messageHandlers?.hanimeEpisodes?.postMessage(JSON.stringify(readEpisodes()));
+    observeEpisodes(send);
+    send();
+    return;
+  }
+  if (gate) return JSON.stringify({films: [], gate: true});
 
   function filmsIn(roots, group, currentID = null) {
     const films = new Map();
@@ -141,6 +191,10 @@
     [...document.querySelectorAll(".content-padding-new, .home-rows-videos-wrapper")];
   result.films = filmsIn(roots, "Hanime1", detail ? current.searchParams.get("v") : null);
   if (detail && location.pathname === watch.pathname) {
+    result.episodes = readEpisodes();
+    if (window.webkit?.messageHandlers?.filmRecommendations) {
+      observeEpisodes(() => window.webkit?.messageHandlers?.filmRecommendations?.postMessage(location.pathname));
+    }
     const info = document.querySelector(".video-details-wrapper");
     const caption = info?.querySelector('[class^="video-caption-text"]');
     const title = text(info?.querySelector("h1, #shareBtn-title")?.textContent) ||

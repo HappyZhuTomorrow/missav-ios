@@ -1,7 +1,26 @@
 import SwiftUI
 
 struct PlayerView: View {
+    @State private var current: Film
+    @State private var episodes: [Film]
+
+    init(film: Film, episodes: [Film]) {
+        _current = State(initialValue: film)
+        _episodes = State(initialValue: episodes)
+    }
+
+    var body: some View {
+        EpisodePlayer(film: current, episodes: $episodes) { episode in
+            if current.libraryKey != episode.libraryKey { current = episode }
+        }
+        .id(current.libraryKey)
+    }
+}
+
+private struct EpisodePlayer: View {
     let film: Film
+    @Binding var episodes: [Film]
+    let selectEpisode: (Film) -> Void
     @StateObject private var session: Playback
     @EnvironmentObject private var library: FilmLibrary
     @Environment(\.dismiss) private var dismiss
@@ -12,9 +31,11 @@ struct PlayerView: View {
     @State private var jumpOpen = false
     @State private var confirmingSite = false
 
-    init(film: Film) {
+    init(film: Film, episodes: Binding<[Film]>, selectEpisode: @escaping (Film) -> Void) {
         self.film = film
-        _session = StateObject(wrappedValue: Playback(entry: film.url))
+        _episodes = episodes
+        self.selectEpisode = selectEpisode
+        _session = StateObject(wrappedValue: Playback(entry: film.url, readsEpisodes: true))
     }
 
     var body: some View {
@@ -30,7 +51,10 @@ struct PlayerView: View {
                             screen.clipShape(.rect(cornerRadius: 13))
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                             ScrollView {
-                                controls
+                                VStack(alignment: .leading, spacing: 12) {
+                                    episodePicker
+                                    controls
+                                }
                             }
                             .frame(width: max(280, geo.size.width * 0.45))
                         }.padding(.horizontal, 10).padding(.bottom, 6)
@@ -46,6 +70,7 @@ struct PlayerView: View {
                                 Text(film.title).font(.headline).lineLimit(2)
                             }
                             .padding(.horizontal, 18).padding(.top, 14)
+                            episodePicker.padding(.horizontal, 18)
                             Spacer(minLength: 20)
                             controls.padding(.horizontal, 10).padding(.bottom, 8)
                         }
@@ -66,12 +91,23 @@ struct PlayerView: View {
             JumpToTimeSheet(timeline: session.timeline, seek: session.seek)
         }
         .onAppear { session.start(at: library.resumeTime(for: film), rate: rate, volume: volume) }
+        .onChange(of: session.episodes) { _, list in
+            // Keep the selected playlist if the next watch page advertises a different one.
+            if !list.isEmpty, Set(episodes.map(\.libraryKey)).isSubset(of: list.map(\.libraryKey)) {
+                episodes = list
+            }
+        }
         .onChange(of: rate) { _, value in session.setRate(value) }
         .onChange(of: volume) { _, value in session.setVolume(value) }
         .onChange(of: session.hasPlayed) { _, played in if played { saveProgress() } }
         .onChange(of: Int(session.timeline.elapsed / 15)) { _, _ in saveProgress() }
         .onChange(of: scenePhase) { _, phase in if phase != .active { saveProgress() } }
         .onDisappear { saveProgress(); if !immersive { session.stop() } }
+    }
+
+    private var episodePicker: some View {
+        EpisodePicker(episodes: episodes, current: film, select: selectEpisode)
+            .padding(.top, episodes.isEmpty ? 0 : 10)
     }
 
     private func saveProgress() {

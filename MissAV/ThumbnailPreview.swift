@@ -4,7 +4,7 @@ import SwiftUI
 
 @MainActor
 final class CardPreviewSelection: ObservableObject {
-    @Published var active: Set<UUID> = []
+    let stopAll = PassthroughSubject<Void, Never>()
 }
 
 struct FilmTile: View {
@@ -14,15 +14,15 @@ struct FilmTile: View {
     @EnvironmentObject private var previews: CardPreviewSelection
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("library.cardPreviews") private var enabled = true
-    @State private var id = UUID()
+    @State private var isPreviewActive = false
 
-    private var previewing: Bool { enabled && previews.active.contains(id) }
+    private var previewing: Bool { enabled && isPreviewActive }
     private var tapLabel: String { enabled && !previewing ? "预览影片" : "查看详情" }
 
     var body: some View {
         Button {
             if enabled && !previewing {
-                previews.active.insert(id)
+                setPreviewActive(true)
             } else {
                 stop()
                 openDetail(film)
@@ -38,13 +38,20 @@ struct FilmTile: View {
             FavoriteAction(film: film)
         }
         .onScrollVisibilityChange(threshold: 0.1) { visible in if !visible { stop() } }
+        .onReceive(previews.stopAll) { _ in stop() }
         .onChange(of: scenePhase) { _, phase in if phase != .active { stop() } }
         .onChange(of: enabled) { _, value in if !value { stop() } }
         .onDisappear(perform: stop)
     }
 
     private func stop() {
-        if previews.active.contains(id) { previews.active.remove(id) }
+        if isPreviewActive { setPreviewActive(false) }
+    }
+
+    private func setPreviewActive(_ value: Bool) {
+        withTransaction(\.scrollContentOffsetAdjustmentBehavior, .disabled) {
+            isPreviewActive = value
+        }
     }
 }
 

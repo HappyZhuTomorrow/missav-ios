@@ -77,7 +77,7 @@ private struct SiteTabs: View {
         .environment(\.horizontalSizeClass, .compact)
         .tint(rose)
         .environmentObject(previews)
-        .onChange(of: tab) { previews.active.removeAll() }
+        .onChange(of: tab) { previews.stopAll.send() }
         .onChange(of: query) { _, value in
             if queryBeforeDetail == nil && value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 submitted = nil
@@ -135,7 +135,7 @@ private struct LibraryPage<Content: View>: View {
                     }
                 }
         }
-        .onChange(of: path) { previews.active.removeAll() }
+        .onChange(of: path) { previews.stopAll.send() }
     }
 }
 
@@ -155,7 +155,7 @@ struct FilmGrid: View {
     var body: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 147, maximum: 330), spacing: 14, alignment: .topLeading)], alignment: .leading, spacing: 20) {
             ForEach(films) { film in
-                FilmTile(film: film, openDetail: openDetail).id(film.id)
+                FilmTile(film: film, openDetail: openDetail)
             }
         }
         .scrollTargetLayout(isEnabled: tracksPages)

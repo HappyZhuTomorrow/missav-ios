@@ -18,6 +18,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
     @Published private(set) var playing = false
     @Published private(set) var hasPlayed = false
     @Published private(set) var needsSiteConfirmation = false
+    @Published private(set) var episodes: [Film] = []
     private var blockedDocument = false
     private var documentRevision = 0
     let player = AVPlayer()
@@ -44,10 +45,12 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
     private var failureObserver: NSObjectProtocol?
 
     private let excerptLength: Double?
+    private let readsEpisodes: Bool
     var usingSystemControls = false
 
-    init(entry: URL, excerptLength: Double? = nil) {
+    init(entry: URL, excerptLength: Double? = nil, readsEpisodes: Bool = false) {
         self.excerptLength = excerptLength
+        self.readsEpisodes = readsEpisodes && Site.matching(entry) == .hanime1
         super.init(entry: entry, autoplay: true)
         // Only AVPlayer presents media. WebKit may briefly initialize the selected film muted.
         webView.frame.size = CGSize(width: 390, height: 700)
@@ -56,6 +59,12 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
             guard let url = Bundle.main.url(forResource: name, withExtension: "js"),
                   let source = try? String(contentsOf: url, encoding: .utf8) else { continue }
             let script = WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: world)
+            webView.configuration.userContentController.addUserScript(script)
+        }
+        if self.readsEpisodes, let url = Bundle.main.url(forResource: "HanimeCatalog", withExtension: "js"),
+           let catalog = try? String(contentsOf: url, encoding: .utf8) {
+            let script = WKUserScript(source: "(\(catalog))('observeEpisodes')", injectionTime: .atDocumentEnd,
+                                      forMainFrameOnly: true, in: .defaultClient)
             webView.configuration.userContentController.addUserScript(script)
         }
     }
@@ -72,11 +81,22 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
             Task { @MainActor in self?.updateTimeline() }
         }
         webView.configuration.userContentController.add(self, contentWorld: .defaultClient, name: "filmFrame")
+        if readsEpisodes {
+            webView.configuration.userContentController.add(self, contentWorld: .defaultClient, name: "hanimeEpisodes")
+        }
         webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
         open()
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == "hanimeEpisodes" {
+            guard active, readsEpisodes, message.frameInfo.isMainFrame,
+                  site.isSameFilm(message.frameInfo.request.url, as: entry), let raw = message.body as? String,
+                  let list = try? JSONDecoder().decode([Film].self, from: Data(raw.utf8)) else { return }
+            let valid = list.filter { site.filmID(for: $0.url) != nil }
+            if episodes != valid { episodes = valid }
+            return
+        }
         guard active, mode == .loading || needsSiteConfirmation, !message.frameInfo.isMainFrame,
               let slot = message.body as? String, UUID(uuidString: slot) != nil,
               frames[slot] != nil || frames.count < 64 else { return }
@@ -511,6 +531,9 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
         }
         reset()
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "filmFrame", contentWorld: .defaultClient)
+        if readsEpisodes {
+            webView.configuration.userContentController.removeScriptMessageHandler(forName: "hanimeEpisodes", contentWorld: .defaultClient)
+        }
         webView.stopLoading()
     }
 }

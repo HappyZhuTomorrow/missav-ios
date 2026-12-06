@@ -7,7 +7,7 @@ struct FilmDetail: View {
     @StateObject private var page: Catalog
     @EnvironmentObject private var library: FilmLibrary
     @EnvironmentObject private var previews: CardPreviewSelection
-    @State private var showingPlayer = false
+    @State private var playerFilm: Film?
     @State private var showingSite = false
 
     private var film: Film {
@@ -26,7 +26,7 @@ struct FilmDetail: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                Button(action: play) {
+                Button { play(film) } label: {
                     Color.black.aspectRatio(16.0 / 9, contentMode: .fit)
                         .overlay { Cover(film: film) }.clipped()
                         .overlay {
@@ -42,7 +42,7 @@ struct FilmDetail: View {
                     Text(film.code).font(.subheadline.monospaced().bold()).foregroundStyle(rose)
                     let resume = library.resumeTime(for: film)
                     HStack {
-                        Button(action: play) {
+                        Button { play(film) } label: {
                             Label(resume > 0 ? "从 \(PlayerPreferences.clock(resume)) 继续" : "播放影片", systemImage: "play.fill")
                                 .frame(maxWidth: .infinity)
                         }.buttonStyle(.glassProminent)
@@ -50,6 +50,9 @@ struct FilmDetail: View {
                             Label(library.contains(film) ? "已收藏" : "收藏", systemImage: library.contains(film) ? "heart.fill" : "heart")
                         }.buttonStyle(.glass)
                     }.controlSize(.large)
+                    EpisodePicker(episodes: page.episodes, current: film) { episode in
+                        play(episode.libraryKey == film.libraryKey ? film : episode)
+                    }
                     Divider()
                     if let metadata = page.metadata {
                         if !metadata.actors.isEmpty { metadataRow("演员", links: metadata.actors) }
@@ -81,12 +84,14 @@ struct FilmDetail: View {
         .onChange(of: page.metadata?.title) { _, _ in library.updateMetadata(from: [film]) }
         .onChange(of: page.films) { _, related in library.updateMetadata(from: related) }
         .modifier(CatalogVerification(catalog: page, presented: $showingSite))
-        .fullScreenCover(isPresented: $showingPlayer) { PlayerView(film: film).preferredColorScheme(.dark) }
+        .fullScreenCover(item: $playerFilm) { selected in
+            PlayerView(film: selected, episodes: page.episodes).preferredColorScheme(.dark)
+        }
     }
 
-    private func play() {
-        previews.active.removeAll()
-        showingPlayer = true
+    private func play(_ selected: Film) {
+        previews.stopAll.send()
+        playerFilm = selected
     }
 
     @ViewBuilder

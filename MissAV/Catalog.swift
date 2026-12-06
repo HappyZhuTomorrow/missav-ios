@@ -126,6 +126,7 @@ struct HomeSection: Decodable, Equatable {
 
 private struct Listing: Decodable {
     let films: [Film]
+    let episodes: [Film]?
     let sections: [HomeSection]?
     let controls: ListingControls?
     let detail: FilmMetadata?
@@ -149,6 +150,7 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
     @Published private(set) var films: [Film] = []
     @Published private(set) var sections: [HomeSection] = []
     @Published private(set) var metadata: FilmMetadata?
+    @Published private(set) var episodes: [Film] = []
     @Published private(set) var finishedReadingRelated = false
     @Published private(set) var directory: [CatalogLink] = []
     @Published private(set) var controls: ListingControls?
@@ -289,6 +291,7 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
         awaitingHomeBatch = true
         clickedMore = false
         metadata = nil
+        episodes = []
         finishedReadingRelated = false
         directory.removeAll()
         continuation = .idle
@@ -542,6 +545,8 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
                     } else if self.page == .detail, let detail = listing.detail,
                        self.site.isSameFilm(self.webView.url, as: self.entry) {
                         if self.state == .website { attempt = 0 }
+                        let episodes = (listing.episodes ?? []).filter { self.site.filmID(for: $0.url) != nil }
+                        if self.episodes != episodes { self.episodes = episodes }
                         self.metadata = FilmMetadata(title: detail.title,
                                                      actors: detail.actors.filter { self.site.allows($0.url) },
                                                      tags: detail.tags.filter { self.site.allows($0.url) },
