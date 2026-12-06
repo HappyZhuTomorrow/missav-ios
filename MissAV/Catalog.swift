@@ -435,7 +435,7 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
     }
 
     override func committed() {
-        if active, page == .home || page == .detail { readPage() }
+        if active, mainDocumentDenied || page == .home || page == .detail { readPage() }
     }
 
     override func loaded() {

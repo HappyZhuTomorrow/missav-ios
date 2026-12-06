@@ -21,7 +21,8 @@ final class MissAVUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["色彩样片 C · 完整版"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.navigationBars["站点验证"].waitForNonExistence(timeout: 5))
         app.buttons.matching(identifier: "播放影片").firstMatch.tap()
-        XCTAssertTrue(confirm.waitForExistence(timeout: 12))
+        // A new WebKit process loads the film inside the full-screen player.
+        XCTAssertTrue(confirm.waitForExistence(timeout: 35))
         confirm.tap()
         XCTAssertTrue(app.buttons["暂停"].waitForExistence(timeout: 20))
     }

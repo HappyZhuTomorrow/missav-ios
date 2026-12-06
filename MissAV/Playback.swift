@@ -411,9 +411,10 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
         lastFailure = upstream?.reason ?? cause.map { "\($0.domain) \($0.code)" }
             ?? log.map { "\($0.errorDomain) \($0.errorStatusCode)" } ?? detail ?? lastFailure
         if httpStatus == 401 || httpStatus == 403 {
-            needsSiteConfirmation = true
             if upstream == nil, let httpStatus { lastFailure = "媒体请求返回 HTTP \(httpStatus)" }
             if refreshedAfterDenial {
+                blockedDocument = false
+                needsSiteConfirmation = true
                 showError("站点刷新后仍拒绝媒体请求。可前往影片页确认访问权限，再从此处继续。")
             } else {
                 refreshedAfterDenial = true
