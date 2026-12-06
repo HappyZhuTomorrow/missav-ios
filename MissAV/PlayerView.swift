@@ -72,7 +72,6 @@ struct PlayerView: View {
         }
         .sheet(isPresented: $jumpOpen) {
             JumpToTimeSheet(timeline: session.timeline, seek: session.seek)
-                .presentationDetents([.height(240), .medium]).presentationDragIndicator(.visible)
         }
         .onAppear { session.start(at: library.resumeTime(for: film), rate: rate, volume: volume) }
         .onChange(of: rate) { _, value in session.setRate(value) }
@@ -287,17 +286,25 @@ private struct PlayerControls: View {
 private struct JumpToTimeSheet: View {
     let timeline: Playback.Timeline
     let seek: (Double) -> Void
-    @State private var input: String
+    @State private var selection: Int
+    @State private var typing = false
+    @State private var input = ""
     @Environment(\.dismiss) private var dismiss
-    @FocusState private var editing: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     init(timeline: Playback.Timeline, seek: @escaping (Double) -> Void) {
         self.timeline = timeline
         self.seek = seek
-        _input = State(initialValue: PlayerPreferences.clock(timeline.elapsed))
+        _selection = State(initialValue: Int(exactly: timeline.elapsed.rounded(.down)) ?? 0)
     }
 
-    private var target: Double? {
+    private var availableSeconds: ClosedRange<Int>? {
+        guard timeline.canSeek, let first = Int(exactly: timeline.start.rounded(.up)),
+              let last = Int(exactly: timeline.end.rounded(.down)), first <= last else { return nil }
+        return first...last
+    }
+
+    private var typedTarget: Double? {
         let parts = input.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "：", with: ":")
             .split(separator: ":", omittingEmptySubsequences: false)
         guard (1...3).contains(parts.count) else { return nil }
@@ -312,22 +319,91 @@ private struct JumpToTimeSheet: View {
 
     var body: some View {
         NavigationStack {
-            VStack(alignment: .leading, spacing: 10) {
-                TextField("时:分:秒", text: $input).font(.title.monospacedDigit())
-                    .keyboardType(.numbersAndPunctuation).focused($editing)
-                    .textFieldStyle(.roundedBorder).submitLabel(.go).onSubmit(commit)
-                Text("可输入秒数、分:秒或时:分:秒。范围 " + PlayerPreferences.clock(timeline.start) + " – " + PlayerPreferences.clock(timeline.end))
-                    .font(.footnote).foregroundStyle(.secondary)
-                Spacer()
+            ScrollView {
+                VStack(spacing: 12) {
+                    if let bounds = availableSeconds {
+                        let position = min(max(selection, bounds.lowerBound), bounds.upperBound)
+                        let hour = position / 3600
+                        let minute = position / 60 % 60
+                        let first = bounds.lowerBound, last = bounds.upperBound
+                        let minutes = (hour == first / 3600 ? first / 60 % 60 : 0)...(hour == last / 3600 ? last / 60 % 60 : 59)
+                        let seconds = (position / 60 == first / 60 ? first % 60 : 0)...(position / 60 == last / 60 ? last % 60 : 59)
+                        HStack(spacing: 4) {
+                            wheel("小时", values: (first / 3600)...(last / 3600), selected: hour) {
+                                select($0 * 3600 + position % 3600, within: bounds)
+                            }
+                            wheel("分钟", values: minutes, selected: minute) {
+                                select(hour * 3600 + $0 * 60 + position % 60, within: bounds)
+                            }
+                            wheel("秒", values: seconds, selected: position % 60) {
+                                select(position - position % 60 + $0, within: bounds)
+                            }
+                        }
+                        Text(PlayerPreferences.clock(Double(first)) + " – " + PlayerPreferences.clock(Double(last)))
+                            .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                            .accessibilityLabel("可跳转范围，\(PlayerPreferences.clock(Double(first))) 至 \(PlayerPreferences.clock(Double(last)))")
+                        Button("键盘输入", systemImage: "keyboard") {
+                            input = ""
+                            typing = true
+                        }
+                        .font(.subheadline)
+                    } else {
+                        Text("当前没有可跳转的时间").foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, 20).padding(.vertical, 8)
+                .frame(maxWidth: 470)
+                .frame(maxWidth: .infinity)
             }
-            .padding().navigationTitle("跳至指定时间").navigationBarTitleDisplayMode(.inline)
+            .scrollBounceBehavior(.basedOnSize)
+            .navigationTitle("跳至时间").navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) { Button("跳转", action: commit).disabled(target == nil) }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("跳转", systemImage: "checkmark") {
+                        guard let bounds = availableSeconds else { return }
+                        commit(Double(min(max(selection, bounds.lowerBound), bounds.upperBound)))
+                    }
+                    .labelStyle(.iconOnly).disabled(availableSeconds == nil)
+                }
             }
-            .onAppear { editing = true }
+        }
+        .presentationBackground(Color(uiColor: .secondarySystemBackground))
+        .presentationDragIndicator(.visible)
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(300)])
+        .alert("输入时间", isPresented: $typing) {
+            TextField("时:分:秒", text: $input).keyboardType(.numbersAndPunctuation)
+            Button("取消", role: .cancel) {}
+            Button("跳转") { if let typedTarget { commit(typedTarget) } }
+                .disabled(typedTarget == nil)
+                .keyboardShortcut(.defaultAction)
+        } message: {
+            Text("输入秒数、分:秒或时:分:秒")
         }
     }
 
-    private func commit() { if let target { seek(target); dismiss() } }
+    private func wheel(_ title: LocalizedStringKey, values: ClosedRange<Int>, selected: Int,
+                       change: @escaping (Int) -> Void) -> some View {
+        VStack(spacing: 0) {
+            Text(title).font(.subheadline).foregroundStyle(.secondary).accessibilityHidden(true)
+            Picker(title, selection: Binding(get: { selected }, set: change)) {
+                ForEach(values, id: \.self) { value in
+                    Text(verbatim: String(format: "%02d", value)).monospacedDigit().tag(value)
+                }
+            }
+            .pickerStyle(.wheel).labelsHidden()
+            .frame(maxWidth: .infinity).frame(height: 132)
+            .clipped().contentShape(.rect)
+            .accessibilityLabel(title)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func select(_ seconds: Int, within bounds: ClosedRange<Int>) {
+        selection = min(max(seconds, bounds.lowerBound), bounds.upperBound)
+    }
+
+    private func commit(_ seconds: Double) { seek(seconds); dismiss() }
 }

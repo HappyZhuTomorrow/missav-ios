@@ -9,8 +9,14 @@ struct CatalogResultsScroll<Content: View>: View {
     @State private var scrollStart: CGFloat?
     @State private var visibleIDs: [URL] = []
     @State private var showingJump = false
+    @State private var pageInput = ""
 
     private var currentPage: Int { catalog.visiblePage(for: visibleIDs) }
+    private var targetPage: Int? {
+        guard let page = Int(pageInput.trimmingCharacters(in: .whitespacesAndNewlines)),
+              page > 0, page <= (catalog.controls?.lastPage ?? Int.max) else { return nil }
+        return page
+    }
 
     var body: some View {
         ScrollView {
@@ -64,7 +70,10 @@ struct CatalogResultsScroll<Content: View>: View {
                         if collapsed || controls.pageURL != nil {
                             Button {
                                 if collapsed { scrollStart = nil; collapsed = false }
-                                else { showingJump = true }
+                                else {
+                                    pageInput = ""
+                                    showingJump = true
+                                }
                             } label: {
                                 VStack(spacing: 2) {
                                     Text(verbatim: String(currentPage))
@@ -88,51 +97,17 @@ struct CatalogResultsScroll<Content: View>: View {
                 }
             }
         }
-        .sheet(isPresented: $showingJump) {
-            JumpToPage(current: currentPage, last: catalog.controls?.lastPage, jump: catalog.jump(to:))
-        }
-    }
-}
-
-private struct JumpToPage: View {
-    let current: Int
-    let last: Int?
-    let jump: (Int) -> Void
-    @State private var input = ""
-    @FocusState private var focused: Bool
-    @Environment(\.dismiss) private var dismiss
-
-    private var page: Int? {
-        guard let value = Int(input), value >= 1, value <= (last ?? Int.max) else { return nil }
-        return value
-    }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    TextField("输入页码", text: $input)
-                        .keyboardType(.numberPad).focused($focused)
-                        .onSubmit(submit)
-                } footer: {
-                    if let last { Text("当前第 \(current) 页，共 \(last) 页") }
-                    else { Text("当前第 \(current) 页") }
-                }
+        .alert("跳至页码", isPresented: $showingJump) {
+            TextField("页码", text: $pageInput).keyboardType(.numberPad)
+            Button("取消", role: .cancel) {}
+            Button("跳转") {
+                if let targetPage { catalog.jump(to: targetPage) }
             }
-            .navigationTitle("跳转页数").navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) { Button("跳转", action: submit).disabled(page == nil) }
-            }
-            .onAppear { focused = true }
+            .disabled(targetPage == nil)
+            .keyboardShortcut(.defaultAction)
+        } message: {
+            if let last = catalog.controls?.lastPage { Text("当前第 \(currentPage) 页，共 \(last) 页") }
+            else { Text("当前第 \(currentPage) 页") }
         }
-        .presentationDetents([.height(204), .medium])
-        .presentationDragIndicator(.visible)
-    }
-
-    private func submit() {
-        guard let page else { return }
-        dismiss()
-        jump(page)
     }
 }
