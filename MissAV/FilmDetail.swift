@@ -61,7 +61,7 @@ struct FilmDetail: View {
                     case .ready: EmptyView()
                     case .loading: ProgressView("正在读取影片资料")
                     case .website:
-                        Button("前往站点完成验证") { showingSite = true }.buttonStyle(.glass)
+                        Button("重新打开站点验证") { showingSite = true }.buttonStyle(.glass)
                     case .error(let message):
                         Text(message).font(.subheadline).foregroundStyle(.secondary)
                         Button("重新读取资料", action: page.open).buttonStyle(.glass)
@@ -78,15 +78,9 @@ struct FilmDetail: View {
         .toolbar(.hidden, for: .tabBar)
         .onAppear { page.activate() }
         .onDisappear { page.deactivate() }
-        .onChange(of: page.state) { _, state in if state == .ready { showingSite = false } }
         .onChange(of: page.metadata?.title) { _, _ in library.updateMetadata(from: [film]) }
         .onChange(of: page.films) { _, related in library.updateMetadata(from: related) }
-        .sheet(isPresented: $showingSite) {
-            NavigationStack {
-                SiteView(webView: page.webView).navigationTitle("站点验证").navigationBarTitleDisplayMode(.inline)
-                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { showingSite = false } } }
-            }
-        }
+        .modifier(CatalogVerification(catalog: page, presented: $showingSite))
         .fullScreenCover(isPresented: $showingPlayer) { PlayerView(film: film).preferredColorScheme(.dark) }
     }
 

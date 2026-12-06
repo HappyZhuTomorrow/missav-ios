@@ -32,8 +32,7 @@ private struct SiteTabs: View {
     init(site: Binding<Site>) {
         _site = site
         let selected = site.wrappedValue
-        let url = selected == .missav ? selected.home : selected.home.appending(component: "search")
-        _catalog = StateObject(wrappedValue: Catalog(url: url, page: selected == .missav ? .home : .listing))
+        _catalog = StateObject(wrappedValue: Catalog(url: selected.home, page: .home))
     }
 
     var body: some View {
@@ -41,9 +40,10 @@ private struct SiteTabs: View {
             Tab("首页", systemImage: "house", value: .home) {
                 tabPage { open in HomeView(catalog: catalog, site: $site, openDetail: open) }
             }
-            if site == .missav {
-                Tab("发现", systemImage: "safari", value: .discover) {
-                    tabPage { _ in DiscoverView(catalog: catalog) }
+            Tab("发现", systemImage: "safari", value: .discover) {
+                tabPage { open in
+                    if site == .hanime1 { HanimeDiscoverView(openDetail: open) }
+                    else { DiscoverView(catalog: catalog) }
                 }
             }
             Tab("收藏", systemImage: "heart", value: .favorites) {
@@ -172,17 +172,13 @@ struct CatalogSurface<Content: View>: View {
     var body: some View {
         let hasPreviousRecommendations = catalog.isRecommendationFeed && !catalog.films.isEmpty
         ZStack {
-            if catalog.isRecommendationFeed && catalog.continuation != .verify {
+            if catalog.isRecommendationFeed && !showingSite {
                 SiteView(webView: catalog.webView)
-                    .opacity(catalog.state == .website ? 1 : 0.01)
-                    .allowsHitTesting(catalog.state == .website)
-                    .accessibilityHidden(catalog.state != .website)
+                    .opacity(0.01).allowsHitTesting(false).accessibilityHidden(true)
             }
             switch catalog.state {
             case .website:
-                if !catalog.isRecommendationFeed {
-                    Button("前往站点完成验证") { showingSite = true }.buttonStyle(.glass)
-                }
+                Button("重新打开站点验证") { showingSite = true }.buttonStyle(.glass)
             case .loading where !hasPreviousRecommendations:
                 ink.overlay { ProgressView(loadingLabel) }
             case .error(let message) where !hasPreviousRecommendations:
@@ -192,10 +188,12 @@ struct CatalogSurface<Content: View>: View {
                 content().frame(maxWidth: .infinity, maxHeight: .infinity).background(ink)
             }
         }
-        .sheet(isPresented: $showingSite) { VerificationSheet(catalog: catalog) }
-        .onChange(of: catalog.state) { _, state in
-            if state != .website { showingSite = false }
+        .overlay(alignment: .bottom) {
+            if catalog.continuation == .verify && !showingSite {
+                Button("重新打开站点验证") { showingSite = true }.buttonStyle(.glass)
+            }
         }
+        .modifier(CatalogVerification(catalog: catalog, presented: $showingSite))
         .onChange(of: catalog.films, initial: true) { _, films in library.updateMetadata(from: films) }
     }
 }
@@ -215,11 +213,24 @@ private struct RemoteListing: View {
 
 private struct ListingResults: View {
     @ObservedObject var catalog: Catalog
+    var browsesGenres = false
     let openDetail: (Film) -> Void
 
     var body: some View {
         CatalogSurface(catalog: catalog) {
             CatalogResultsScroll(catalog: catalog) {
+                if browsesGenres, let controls = catalog.controls, let genres = controls.genres, !genres.isEmpty {
+                    Menu {
+                        ForEach(genres) { genre in
+                            Button { catalog.selectGenre(genre) } label: {
+                                if genre.name == controls.selectedGenre { Label(genre.name, systemImage: "checkmark") }
+                                else { Text(genre.name) }
+                            }
+                        }
+                    } label: {
+                        Label("分类 · " + (controls.selectedGenre ?? "全部"), systemImage: "line.3.horizontal.decrease")
+                    }.buttonStyle(.bordered).frame(maxWidth: .infinity, alignment: .leading)
+                }
                 if catalog.films.isEmpty && catalog.cursor == nil {
                     ContentUnavailableView("没有找到影片", systemImage: "magnifyingglass", description: Text("试试其他片名或番号。"))
                 } else {
@@ -232,9 +243,18 @@ private struct ListingResults: View {
     }
 }
 
+private struct HanimeDiscoverView: View {
+    @StateObject private var catalog = Catalog(url: Site.hanime1.home.appending(component: "search"))
+    let openDetail: (Film) -> Void
+
+    var body: some View {
+        ListingResults(catalog: catalog, browsesGenres: true, openDetail: openDetail)
+            .navigationTitle("发现")
+    }
+}
+
 struct CatalogContinuation: View {
     @ObservedObject var catalog: Catalog
-    @State private var showingSite = false
 
     var body: some View {
         if let cursor = catalog.cursor {
@@ -257,28 +277,38 @@ struct CatalogContinuation: View {
                         }
                     }
                 case .verify:
-                    Button("完成站点验证以继续浏览") { showingSite = true }.buttonStyle(.glass)
+                    ProgressView("等待站点验证")
                 }
             }
             .frame(maxWidth: .infinity)
-            .onChange(of: catalog.continuation) { _, status in
-                if status != .verify { showingSite = false }
-            }
-            .sheet(isPresented: $showingSite) { VerificationSheet(catalog: catalog) }
         }
     }
 }
 
-private struct VerificationSheet: View {
-    let catalog: Catalog
-    @Environment(\.dismiss) private var dismiss
+struct CatalogVerification: ViewModifier {
+    @ObservedObject var catalog: Catalog
+    @Binding var presented: Bool
 
-    var body: some View {
-        NavigationStack {
-            SiteView(webView: catalog.webView)
-                .navigationTitle("站点验证").navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
-        }
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: catalog.requiresVerification, initial: true) { _, required in
+                if required { presented = true }
+            }
+            .onChange(of: catalog.state) { _, state in
+                if state == .ready && catalog.continuation == .idle { presented = false }
+                if case .error = state { presented = false }
+            }
+            .onChange(of: catalog.continuation) { _, next in
+                if next == .idle && catalog.state == .ready { presented = false }
+                if case .failed = next { presented = false }
+            }
+            .sheet(isPresented: $presented) {
+                NavigationStack {
+                    SiteView(webView: catalog.webView)
+                        .navigationTitle("站点验证").navigationBarTitleDisplayMode(.inline)
+                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { presented = false } } }
+                }
+            }
     }
 }
 

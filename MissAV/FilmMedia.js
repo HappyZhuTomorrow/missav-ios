@@ -79,6 +79,7 @@
       }
       if (hanimePage || (!document.querySelector(widget) && window === window.top && !records.some(r => r.body))) return {kind: "missing"};
     }
+    if (stage === "checkAccess") return {kind: main ? "player" : "missing"};
     if (main?.mediaKeys || main?.webkitKeys) return {kind: "protected"};
     const direct = main && [main.currentSrc, ...[...main.querySelectorAll("source[src]")].filter(s =>
       !s.type || main.canPlayType(s.type)).map(s => s.src), main.src].map(mediaURL).find(Boolean);

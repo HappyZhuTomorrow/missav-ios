@@ -11,6 +11,9 @@
   // Resolve sibling routes against the document, including on the local fixture server.
   const watch = new URL("watch", location.href);
   const search = new URL("search", location.href);
+  const current = new URL(location.href);
+  const genres = ["裏番", "泡麵番", "Motion Anime", "3DCG", "2.5D", "2D動畫", "AI生成", "MMD", "Cosplay"];
+  const sorts = ["最新上市", "最新上傳", "本日排行", "本週排行", "本月排行", "觀看次數", "讚好比例", "他們在看", "時長最長"];
   function webURL(value) {
     if (!value) return null;
     try {
@@ -23,17 +26,12 @@
     return url?.origin === location.origin && url.pathname === target.pathname ? url : null;
   }
 
-  const detail = mode === "detail";
-  const related = document.querySelector("#related-tabcontent");
-  const roots = detail ? [related].filter(Boolean) :
-    [...document.querySelectorAll(".content-padding-new, .home-rows-videos-wrapper")];
-  const currentID = detail ? new URL(location.href).searchParams.get("v") : null;
-  const seen = new Set();
-  for (const root of roots) {
-    for (const link of root.querySelectorAll("a[href]")) {
+  function filmsIn(roots, group, currentID = null) {
+    const films = new Map();
+    for (const root of roots) for (const link of root.querySelectorAll("a[href]")) {
       const url = route(link, watch);
       const ids = url?.searchParams.getAll("v");
-      if (ids?.length !== 1 || !/^\d+$/.test(ids[0]) || ids[0] === currentID || seen.has(ids[0])) continue;
+      if (ids?.length !== 1 || !/^\d+$/.test(ids[0]) || ids[0] === currentID || films.has(ids[0])) continue;
       const card = link.closest('[class^="horizontal-card"], [class^="video-item-container"]') || link;
       const img = card.querySelector("img");
       const title = text(card.querySelector(".title, .video-title, .home-rows-videos-title, .card-mobile-title")?.textContent) ||
@@ -44,11 +42,88 @@
       const cover = webURL(img?.dataset.src || img?.currentSrc || img?.getAttribute("src"));
       const canonical = new URL(watch);
       canonical.searchParams.set("v", ids[0]);
-      seen.add(ids[0]);
-      result.films.push({url: canonical.href, title, cover: cover?.href, badges: [], duration, group: "Hanime1"});
+      films.set(ids[0], {url: canonical.href, title, cover: cover?.href, badges: [], duration, group});
     }
+    return [...films.values()];
   }
 
+  function filterURL(base, key, value) {
+    const url = new URL(base);
+    url.hash = "";
+    url.searchParams.delete("page");
+    if (value) url.searchParams.set(key, value);
+    else url.searchParams.delete(key);
+    return url.href;
+  }
+
+  if (mode === "home") {
+    const wrapper = document.querySelector("#home-rows-wrapper");
+    if (!wrapper || document.readyState === "loading") return serialize();
+    const headingSelector = '[class*="home-rows-title"], [class*="home-row-title"], [class*="row-title"], h2, h3, h4, [role=heading]';
+    const sections = [];
+    let pending;
+    for (const row of wrapper.children) {
+      const heading = [row, ...row.querySelectorAll(headingSelector)].find(el =>
+        el.matches(headingSelector) && !el.closest('[class^="horizontal-card"], [class^="video-item-container"], .home-rows-videos-div, a[href*="watch?"]'));
+      const more = [...row.querySelectorAll("a[href]"), ...(row.matches("a[href]") ? [row] : [])]
+        .filter(a => !a.closest('[class^="horizontal-card"], [class^="video-item-container"]'))
+        .map(a => route(a, search)).find(Boolean);
+      if (heading) {
+        const label = heading.cloneNode(true);
+        label.querySelectorAll('i,svg,.material-icons,.material-icons-outlined').forEach(el => el.remove());
+        const name = text(label.textContent).replace(/\s*(?:查看更多|顯示更多|更多|view all|show more)\s*[›»>]?\s*$/i, "").trim();
+        pending = name ? {name, url: more?.href} : null;
+      }
+      if (!pending && more) {
+        const name = more.searchParams.get("genre") || more.searchParams.get("sort");
+        if (name) pending = {name, url: more.href};
+      }
+      if (!pending) continue;
+      const films = filmsIn([row], pending.name);
+      if (!films.length) continue;
+      let url = pending.url || more?.href;
+      if (!url && genres.includes(pending.name)) url = filterURL(search, "genre", pending.name);
+      if (!url && sorts.includes(pending.name)) url = filterURL(search, "sort", pending.name);
+      sections.push({name: pending.name, url, films});
+      pending = null;
+    }
+    result.sections = sections;
+    return serialize();
+  }
+
+  // The search form may expose choices as links, select options or radio buttons.
+  // Some layouts render only the active filter; use the site's search values there.
+  function choices(key, defaults, resetLabel) {
+    const labels = new Map();
+    for (const el of document.querySelectorAll('a[href], select[name="' + key + '"] option, input[name="' + key + '"]')) {
+      let value, label;
+      if (el.matches("a")) {
+        if (el.closest(".pagination, [class^=horizontal-card], [class^=video-item-container]")) continue;
+        const url = route(el, search);
+        if (!url?.searchParams.has(key)) continue;
+        value = url.searchParams.get(key);
+        label = text(el.textContent);
+      } else {
+        value = el.value;
+        label = text(el.labels?.[0]?.textContent || (el.matches("option") ? el.textContent : ""));
+      }
+      if (value && !labels.has(value)) labels.set(value, label || value);
+    }
+    if (labels.size < 2) for (const value of defaults) if (!labels.has(value)) labels.set(value, value);
+    const selection = current.searchParams.get(key) || "";
+    if (selection && !labels.has(selection)) labels.set(selection, selection);
+    labels.delete("全部");
+    return {
+      selected: labels.get(selection) || resetLabel,
+      links: [["", resetLabel], ...labels].map(([value, name]) => ({name, url: filterURL(current, key, value)}))
+    };
+  }
+
+  const detail = mode === "detail";
+  const related = document.querySelector("#related-tabcontent");
+  const roots = detail ? [related].filter(Boolean) :
+    [...document.querySelectorAll(".content-padding-new, .home-rows-videos-wrapper")];
+  result.films = filmsIn(roots, "Hanime1", detail ? current.searchParams.get("v") : null);
   if (detail && location.pathname === watch.pathname) {
     const info = document.querySelector(".video-details-wrapper");
     const caption = info?.querySelector('[class^="video-caption-text"]');
@@ -64,11 +139,18 @@
       result.detail = {title, actors: [], tags: [...tags.values()], hasRelatedSection: !!related};
     }
   } else if (mode === "listing" && location.pathname === search.pathname) {
-    const current = new URL(location.href);
     const currentPage = Number(current.searchParams.get("page") || 1);
     const pagination = document.querySelector(".pagination");
+    const genre = choices("genre", genres, "全部");
+    const sort = choices("sort", sorts, "默认排序");
+    result.controls = {genres: genre.links, selectedGenre: genre.selected,
+      sorts: sort.links, selectedSort: sort.selected, currentPage: Number.isSafeInteger(currentPage) && currentPage > 0 ? currentPage : 1};
     if (pagination && Number.isSafeInteger(currentPage) && currentPage > 0) {
-      result.controls = {sorts: [], currentPage, pageURL: current.href};
+      result.controls.pageURL = current.href;
+      const lastLink = pagination.querySelector('a[rel~="last"]');
+      const max = Number((lastLink && route(lastLink, search)?.searchParams.get("page")) ||
+        document.querySelector('input[name="page"][max]')?.max);
+      if (Number.isSafeInteger(max) && max >= currentPage) result.controls.lastPage = max;
       for (const link of pagination.querySelectorAll("a[href]")) {
         const url = route(link, search);
         if (!url || Number(url.searchParams.get("page")) !== currentPage + 1) continue;
@@ -81,7 +163,7 @@
         break;
       }
     }
-    if (!seen.size && document.readyState === "complete") {
+    if (!result.films.length && document.readyState === "complete") {
       const explicitEmpty = /(?:沒有|没有|未能?)(?:找到|搜尋到|搜索到|搜到)|查無(?:資料|結果)|no (?:videos|results) found/i;
       const emptyGrid = roots.length && !roots.some(root => root.querySelector('a[href*="watch?"]'));
       result.emptyResults = !!emptyGrid || explicitEmpty.test(document.body.innerText);

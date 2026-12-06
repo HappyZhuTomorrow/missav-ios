@@ -60,7 +60,9 @@ struct HomeView: View {
     private var catalogue: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                Text(catalog.isRecommendationFeed ? "推荐给你" : "浏览影片").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                if catalog.isRecommendationFeed {
+                    Text("推荐给你").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                }
                 if catalog.state == .loading || catalog.isRetrying {
                     ProgressView("正在载入影片")
                 } else if case .error(let message) = catalog.state {
@@ -69,7 +71,21 @@ struct HomeView: View {
                         Button("重新载入", action: refreshRecommendations).buttonStyle(.glass)
                     }
                 }
-                if let first = catalog.films.first {
+                if catalog.site == .hanime1 {
+                    ForEach(Array(catalog.sections.enumerated()), id: \.offset) { _, section in
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack {
+                                Text(section.name).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                                Spacer()
+                                if let url = section.url {
+                                    NavigationLink("更多", value: LibraryRoute.collection(CatalogLink(name: section.name, url: url)))
+                                        .accessibilityLabel("更多" + section.name)
+                                }
+                            }
+                            FilmGrid(films: section.films, openDetail: openDetail)
+                        }
+                    }
+                } else if let first = catalog.films.first {
                     FilmTile(film: first, featured: true, openDetail: openDetail)
                         .id(first.id).accessibilityIdentifier("hero")
                     FilmGrid(films: Array(catalog.films.dropFirst()), openDetail: openDetail)
