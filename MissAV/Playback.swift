@@ -18,6 +18,8 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
     @Published private(set) var playing = false
     @Published private(set) var hasPlayed = false
     @Published private(set) var needsSiteConfirmation = false
+    private var blockedDocument = false
+    private var documentRevision = 0
     let player = AVPlayer()
     private var timeObserver: Any?
     private var pendingSeek: Double?
@@ -75,7 +77,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard active, mode == .loading, !message.frameInfo.isMainFrame,
+        guard active, mode == .loading || needsSiteConfirmation, !message.frameInfo.isMainFrame,
               let slot = message.body as? String, UUID(uuidString: slot) != nil,
               frames[slot] != nil || frames.count < 64 else { return }
         frames[slot] = message.frameInfo
@@ -109,15 +111,45 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
         return nil
     }
 
-    override func committed() { loaded() }
+    override func committed() {
+        documentRevision += 1
+        loaded()
+    }
 
     override func loaded() {
         guard active, mode == .loading, source == nil, resolving == nil else { return }
-        if site == .hanime1 && mainDocumentDenied {
+        if mainDocumentDenied {
+            blockedDocument = true
             needsSiteConfirmation = true
             showError("站点未允许访问这部影片。可前往影片页确认后重试。")
             return
         }
+        resolveFilm()
+    }
+
+    // Keep the challenged WebKit document alive while the user interacts with it.
+    func resumeWhenVerified() async -> Bool {
+        let revision = documentRevision
+        var sawGate = blockedDocument
+        while active && needsSiteConfirmation && !Task.isCancelled {
+            if !webView.isLoading, hasCommittedDocument {
+                let state = await inspect(stage: "checkAccess")?["kind"] as? String
+                guard !Task.isCancelled, active else { return false }
+                if state == "gate" { sawGate = true }
+                if state == "player", site.isSameFilm(webView.url, as: entry), sawGate || revision != documentRevision {
+                    needsSiteConfirmation = false
+                    blockedDocument = false
+                    mode = .loading
+                    resolveFilm()
+                    return true
+                }
+            }
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return false }
+        }
+        return false
+    }
+
+    private func resolveFilm() {
         let current = generation
         resolving = Task { [weak self] in
             var primed = false
@@ -129,6 +161,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
                 guard !Task.isCancelled, self.generation == current else { return }
                 switch value?["kind"] as? String {
                 case "gate":
+                    self.blockedDocument = true
                     self.needsSiteConfirmation = true
                     self.showError("站点要求验证。完成后可从上次进度继续。")
                     return
@@ -332,6 +365,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
         renewals = 0
         refreshedAfterDenial = false
         needsSiteConfirmation = false
+        blockedDocument = false
         lastFailure = nil
         reloadSource()
     }

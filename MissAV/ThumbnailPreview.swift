@@ -117,6 +117,7 @@ private struct PreviewClip: View {
 
 private struct FilmExcerpt: View {
     @StateObject private var session: Playback
+    @State private var confirmingSite = false
 
     init(film: Film) {
         _session = StateObject(wrappedValue: Playback(entry: film.url, excerptLength: 10))
@@ -137,6 +138,7 @@ private struct FilmExcerpt: View {
             session.player.preventsDisplaySleepDuringVideoPlayback = false
             session.start(at: 0, rate: 1, volume: 0)
         }
+        .modifier(PlaybackVerification(session: session, presented: $confirmingSite))
         .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)) { note in
             guard let ended = note.object as? AVPlayerItem, ended === session.player.currentItem else { return }
             session.player.seek(to: .zero)

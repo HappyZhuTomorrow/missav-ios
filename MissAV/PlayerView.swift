@@ -11,7 +11,6 @@ struct PlayerView: View {
     @State private var immersive = false
     @State private var jumpOpen = false
     @State private var confirmingSite = false
-    @State private var resumeAfterConfirmation = false
 
     init(film: Film) {
         self.film = film
@@ -62,14 +61,7 @@ struct PlayerView: View {
         .background { SystemFullscreen(player: session.player, isPresented: $immersive) }
         .onChange(of: immersive) { _, value in session.usingSystemControls = value }
         .onChange(of: session.mode) { _, mode in if case .error = mode { immersive = false; saveProgress() } }
-        .sheet(isPresented: $confirmingSite, onDismiss: {
-            if resumeAfterConfirmation { resumeAfterConfirmation = false; session.reloadFilm() }
-        }) {
-            FilmAccessConfirmation(url: film.url) {
-                resumeAfterConfirmation = true
-                confirmingSite = false
-            }
-        }
+        .modifier(PlaybackVerification(session: session, presented: $confirmingSite))
         .sheet(isPresented: $jumpOpen) {
             JumpToTimeSheet(timeline: session.timeline, seek: session.seek)
         }
@@ -138,28 +130,28 @@ struct PlayerView: View {
     }
 }
 
-private struct FilmAccessConfirmation: View {
-    @State private var site: WebSession
-    @Environment(\.dismiss) private var dismiss
-    let resume: () -> Void
+struct PlaybackVerification: ViewModifier {
+    @ObservedObject var session: Playback
+    @Binding var presented: Bool
 
-    init(url: URL, resume: @escaping () -> Void) {
-        _site = State(initialValue: WebSession(entry: url))
-        self.resume = resume
-    }
-
-    var body: some View {
-        NavigationStack {
-            SiteView(webView: site.webView)
-                .navigationTitle("站点访问确认").navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
-                    ToolbarItem(placement: .confirmationAction) { Button("完成并续播", action: resume) }
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: session.mode, initial: true) { _, mode in
+                if case .error = mode, session.needsSiteConfirmation { presented = true }
+            }
+            .sheet(isPresented: $presented) {
+                NavigationStack {
+                    SiteView(webView: session.webView)
+                        .navigationTitle("站点验证").navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) { Button("关闭") { presented = false } }
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("重试播放") { presented = false; session.reloadFilm() }
+                            }
+                        }
                 }
-        }.onAppear {
-            site.webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
-            if site.webView.url == nil { site.open() }
-        }.onDisappear { site.webView.stopLoading() }
+                .task { if await session.resumeWhenVerified() { presented = false } }
+            }
     }
 }
 
