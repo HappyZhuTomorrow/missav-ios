@@ -55,7 +55,7 @@ struct FilmDetail: View {
                         if !metadata.actors.isEmpty { metadataRow("演员", links: metadata.actors) }
                         if !metadata.tags.isEmpty { metadataRow("标签", links: metadata.tags) }
                         if !metadata.actors.isEmpty || !metadata.tags.isEmpty { Divider().padding(.vertical, 2) }
-                        relatedSection
+                        if page.site == .missav || metadata.hasRelatedSection { relatedSection }
                     }
                     switch page.state {
                     case .ready: EmptyView()

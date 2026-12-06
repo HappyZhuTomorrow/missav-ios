@@ -54,24 +54,30 @@
     return null;
   }
 
-  window.missavFilm = { inspect(records, stage) {
-    if (document.querySelector("#challenge-running, #challenge-stage") ||
-        [...document.querySelectorAll('dialog[open], [role="dialog"][aria-modal="true"], .fixed.inset-0')]
+  window.missavFilm = { inspect(records, stage, site) {
+    if (document.querySelector("#challenge-running, #challenge-stage, #challenge-form") ||
+        /^(just a moment|请稍候|請稍候)/i.test(document.title) ||
+        [...document.querySelectorAll('dialog[open], [role="dialog"][aria-modal="true"], .fixed.inset-0, .modal.show, .modal.in')]
           .some(el => el.getClientRects().length && /\b18\b|age verification|验证|驗證|年齢|年龄|年齡/i.test(el.textContent)))
       return {kind: "gate"};
 
-    const videos = [...document.querySelectorAll("video")].filter(v => !v.closest(unwanted));
-    const main = videos.find(v => v.closest(widget)) || videos.sort((a, b) => area(b) - area(a))[0];
+    const hanimePage = site === "hanime1" && window === window.top;
+    const scope = hanimePage ? document.querySelector("#player-div-wrapper") || document : document;
+    const videoSelector = hanimePage && scope === document ? "video#player, #player video" : "video";
+    const videos = [...scope.querySelectorAll(videoSelector)].filter(v => !v.closest(unwanted));
+    const main = (hanimePage && videos.find(v => v.id === "player")) ||
+      videos.find(v => v.closest(widget)) || videos.sort((a, b) => area(b) - area(a))[0];
     if (!main) {
-      const frame = [...document.querySelectorAll("iframe")].filter(f => !f.closest(unwanted) &&
-        (f.closest(widget) || f.hasAttribute("allowfullscreen"))).sort((a, b) => area(b) - area(a))[0];
+      const frame = [...scope.querySelectorAll("iframe")].filter(f => !f.closest(unwanted) &&
+        (f.closest(widget) || (f.hasAttribute("allowfullscreen") && (!hanimePage || scope !== document))))
+        .sort((a, b) => area(b) - area(a))[0];
       if (frame?.contentWindow) {
         if (!slots.has(frame)) slots.set(frame, crypto.randomUUID());
         const slot = slots.get(frame);
         frame.contentWindow.postMessage(prefix + slot, "*");
         return {kind: "frame", slot};
       }
-      if (!document.querySelector(widget) && window === window.top && !records.some(r => r.body)) return {kind: "missing"};
+      if (hanimePage || (!document.querySelector(widget) && window === window.top && !records.some(r => r.body))) return {kind: "missing"};
     }
     if (main?.mediaKeys || main?.webkitKeys) return {kind: "protected"};
     const direct = main && [main.currentSrc, ...[...main.querySelectorAll("source[src]")].filter(s =>

@@ -99,8 +99,9 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
             let records = try? await webView.evaluateJavaScript("window.__missavObservedHLS?.() || []", in: frame,
                                                                  contentWorld: .page) as? [[String: Any]]
             guard !Task.isCancelled else { return nil }
-            let value = try? await webView.callAsyncJavaScript("return window.missavFilm?.inspect(records, stage)",
-                arguments: ["records": records ?? [], "stage": stage], in: frame, contentWorld: .defaultClient) as? [String: Any]
+            let value = try? await webView.callAsyncJavaScript("return window.missavFilm?.inspect(records, stage, site)",
+                arguments: ["records": records ?? [], "stage": stage, "site": site.rawValue],
+                in: frame, contentWorld: .defaultClient) as? [String: Any]
             guard value?["kind"] as? String == "frame" else { return value }
             guard let slot = value?["slot"] as? String, let child = frames[slot] else { return nil }
             frame = child
@@ -112,12 +113,17 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
 
     override func loaded() {
         guard active, mode == .loading, source == nil, resolving == nil else { return }
+        if site == .hanime1 && mainDocumentDenied {
+            needsSiteConfirmation = true
+            showError("站点未允许访问这部影片。可前往影片页确认后重试。")
+            return
+        }
         let current = generation
         resolving = Task { [weak self] in
             var primed = false
             for attempt in 0..<60 {
                 guard let self, !Task.isCancelled, self.active, self.generation == current else { return }
-                if attempt == 5 { self.status = "正在从当前会话查找 HLS 播放列表" }
+                if attempt == 5 { self.status = "正在查找影片播放地址" }
                 let stage = attempt < 5 ? "passive" : (primed ? "load" : "prepare")
                 let value = await self.inspect(stage: stage)
                 guard !Task.isCancelled, self.generation == current else { return }
@@ -134,6 +140,10 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
                     await self.webView.setAllMediaPlaybackSuspended(false)
                     primed = true
                 case "media":
+                    if self.site == .hanime1 && !self.site.isSameFilm(self.webView.url, as: self.entry) {
+                        self.showError("站点打开了其他页面，请重新载入这部影片。")
+                        return
+                    }
                     if let value, let source = await self.makeSource(value),
                        !Task.isCancelled, self.generation == current {
                         self.timeout?.cancel()

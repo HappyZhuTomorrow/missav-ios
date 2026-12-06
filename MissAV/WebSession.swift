@@ -1,26 +1,6 @@
 import SwiftUI
 import WebKit
 
-enum Site {
-    static let home: URL = {
-        #if DEBUG
-        if ProcessInfo.processInfo.environment["MISSAV_FIXTURE"] == "1" {
-            return URL(string: "http://localhost:8931/cn/")!
-        }
-        #endif
-        return URL(string: "https://missav.ws/cn")!
-    }()
-
-    static func allows(_ url: URL) -> Bool {
-        #if DEBUG
-        if home.host == "localhost", url.scheme == "http",
-           url.host == home.host, url.port == home.port { return true }
-        #endif
-        guard url.scheme == "https", let host = url.host?.lowercased() else { return false }
-        return ["missav.ws", "missav.ai"].contains { host == $0 || host.hasSuffix("." + $0) }
-    }
-}
-
 struct SiteView: UIViewRepresentable {
     let webView: WKWebView
     func makeUIView(context: Context) -> WKWebView { webView }
@@ -31,12 +11,15 @@ struct SiteView: UIViewRepresentable {
 class WebSession: NSObject, WKNavigationDelegate {
     let webView: WKWebView
     let entry: URL
+    let site: Site
     private(set) var hasCommittedDocument = false
+    private(set) var mainDocumentDenied = false
     private var navigation: WKNavigation?
     private let superseded = NSHashTable<WKNavigation>.weakObjects()
 
     init(entry: URL, autoplay: Bool = false) {
         self.entry = entry
+        site = Site.matching(entry) ?? .missav
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
         configuration.allowsInlineMediaPlayback = true
@@ -65,6 +48,7 @@ class WebSession: NSObject, WKNavigationDelegate {
         if let previous = self.navigation, previous !== navigation { superseded.add(previous) }
         self.navigation = navigation
         hasCommittedDocument = false
+        mainDocumentDenied = false
         began()
     }
 
@@ -103,10 +87,18 @@ class WebSession: NSObject, WKNavigationDelegate {
     func interrupted() {}
     func navigationFailed(_ error: NSError) { failed(error.localizedDescription) }
 
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
+                 decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        if response.isForMainFrame, let http = response.response as? HTTPURLResponse {
+            mainDocumentDenied = http.statusCode == 401 || http.statusCode == 403
+        }
+        decisionHandler(response.canShowMIMEType ? .allow : .cancel)
+    }
+
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard action.targetFrame?.isMainFrame != false else { return decisionHandler(.allow) }
-        guard let url = action.request.url, Site.allows(url) else { return decisionHandler(.cancel) }
+        guard let url = action.request.url, site.allows(url) else { return decisionHandler(.cancel) }
         if action.targetFrame == nil {
             decisionHandler(.cancel)
             load(action.request)

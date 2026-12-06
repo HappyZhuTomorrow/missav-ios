@@ -13,8 +13,10 @@ struct Film: Identifiable, Hashable, Codable {
     let group: String
 
     var id: URL { url }
-    var code: String { url.lastPathComponent.uppercased() }
-    var libraryKey: String { url.lastPathComponent.lowercased() }
+    var site: Site { Site.matching(url) ?? .missav }
+    private var siteID: String { site.filmID(for: url) ?? url.lastPathComponent.lowercased() }
+    var code: String { site == .hanime1 ? "Hanime1 · " + siteID : siteID.uppercased() }
+    var libraryKey: String { site.rawValue + ":" + siteID }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -162,10 +164,10 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
     private var awaitingHomeBatch = true
     private var clickedMore = false
     private var active = false
-    private let extractor = Bundle.main.url(forResource: "Catalog", withExtension: "js")
+    private lazy var extractor = Bundle.main.url(forResource: site == .hanime1 ? "HanimeCatalog" : "Catalog", withExtension: "js")
         .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
 
-    init(url: URL = Site.home, page: CatalogPage = .listing, fallbackSearchURL: URL? = nil) {
+    init(url: URL, page: CatalogPage = .listing, fallbackSearchURL: URL? = nil) {
         self.page = page
         self.fallbackSearchURL = fallbackSearchURL
         super.init(entry: url)
@@ -178,18 +180,21 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
 
     func link(to channel: BrowseChannel) -> CatalogLink {
         let siteURL = feeds.first { $0.url.lastPathComponent == channel.rawValue }?.url
-        return CatalogLink(name: channel.title, url: siteURL ?? Site.home.appending(component: channel.rawValue))
+        return CatalogLink(name: channel.title, url: siteURL ?? site.home.appending(component: channel.rawValue))
     }
 
     func searchURL(for query: String) -> URL {
+        if site == .hanime1 { return site.searchURL(for: query) }
         if let action, let field, var parts = URLComponents(url: action, resolvingAgainstBaseURL: false) {
             var items = (parts.queryItems ?? []).filter { $0.name != field }
             items.append(URLQueryItem(name: field, value: query))
             parts.queryItems = items
             if let url = parts.url { return url }
         }
-        let base = (webView.url.flatMap { Site.allows($0) && $0.lastPathComponent == "cn" ? $0 : nil }) ?? Site.home
-        return base.appending(component: "search").appending(component: query)
+        if let base = webView.url, site.allows(base), base.lastPathComponent == "cn" {
+            return base.appending(component: "search").appending(component: query)
+        }
+        return site.searchURL(for: query)
     }
 
     func loadMore(retrying: Bool = false) {
@@ -237,7 +242,7 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
     }
 
     private func replaceListing(with url: URL) {
-        guard active, state == .ready, Site.allows(url) else { return }
+        guard active, state == .ready, site.allows(url) else { return }
         fallbackSearchURL = nil
         listStartURL = url
         open()
@@ -316,8 +321,8 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard active, page == .detail, message.name == "filmRecommendations", message.frameInfo.isMainFrame,
-              let current = webView.url, Site.allows(current), message.body as? String == current.path(percentEncoded: true),
-              current.lastPathComponent.lowercased() == entry.lastPathComponent.lowercased() else { return }
+              let current = webView.url, site.isSameFilm(current, as: entry),
+              message.body as? String == current.path(percentEncoded: true) else { return }
         readPage()
     }
 
@@ -450,6 +455,11 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
     private func readPage() {
         cancelReading()
         guard active else { return }
+        if site == .hanime1 && mainDocumentDenied {
+            if pendingPage != nil { continuation = .verify }
+            else { state = .website }
+            return
+        }
         if state == .ready, let current = webView.url, completedPages.contains(current) {
             if pendingPage != nil {
                 pendingPage = nil
@@ -468,11 +478,11 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
                 guard let self else { return }
                 if let raw = try? await self.evaluate("(\(extractor))('\(self.page.rawValue)')") as? String,
                    let listing = try? JSONDecoder().decode(Listing.self, from: Data(raw.utf8)), !Task.isCancelled {
-                    let films = listing.films.filter { Site.allows($0.url) }
+                    let films = listing.films.filter { self.site.filmID(for: $0.url) != nil }
                     emptyResultPolls = listing.emptyResults == true ? emptyResultPolls + 1 : 0
                     if self.page == .home, let recommendations = listing.home {
-                        self.feeds = (listing.feeds ?? []).filter { Site.allows($0.url) }
-                        self.action = listing.searchAction.flatMap { Site.allows($0) ? $0 : nil }
+                        self.feeds = (listing.feeds ?? []).filter { self.site.allows($0.url) }
+                        self.action = listing.searchAction.flatMap { self.site.allows($0) ? $0 : nil }
                         self.field = listing.searchField
                         if self.state == .website {
                             self.state = .loading
@@ -493,11 +503,11 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
                             self.clickedMore = action == "clicked"
                         }
                     } else if self.page == .detail, let detail = listing.detail,
-                       self.webView.url?.lastPathComponent.lowercased() == self.entry.lastPathComponent.lowercased() {
+                       self.site.isSameFilm(self.webView.url, as: self.entry) {
                         if self.state == .website { attempt = 0 }
                         self.metadata = FilmMetadata(title: detail.title,
-                                                     actors: detail.actors.filter { Site.allows($0.url) },
-                                                     tags: detail.tags.filter { Site.allows($0.url) },
+                                                     actors: detail.actors.filter { self.site.allows($0.url) },
+                                                     tags: detail.tags.filter { self.site.allows($0.url) },
                                                      hasRelatedSection: detail.hasRelatedSection)
                         var seen = Set<String>()
                         let related = films.filter { seen.insert($0.libraryKey).inserted }
@@ -510,7 +520,7 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
                             return
                         }
                     } else if self.page == .actors || self.page == .tags {
-                        let entries = (listing.directory ?? []).filter { Site.allows($0.url) }
+                        let entries = (listing.directory ?? []).filter { self.site.allows($0.url) }
                         if !entries.isEmpty || listing.empty == true {
                             self.receive(listing, films: [], entries: entries)
                             self.state = .ready
@@ -520,7 +530,7 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
                         let fallback = self.fallbackSearchURL
                         self.fallbackSearchURL = nil
                         if films.isEmpty, self.pendingPage == nil,
-                           self.listStartURL == nil, let fallback, Site.allows(fallback) {
+                           self.listStartURL == nil, let fallback, self.site.allows(fallback) {
                             self.listStartURL = fallback
                             self.open()
                             return
@@ -594,7 +604,7 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
         if case .link(let url) = pendingPage { completedPages.insert(url) }
         else { completedPages.insert(listStartURL ?? entry) }
         if let url = webView.url { completedPages.insert(url) }
-        cursor = listing.next.flatMap { Site.allows($0) && !completedPages.contains($0) ? .link($0) : nil }
+        cursor = listing.next.flatMap { site.allows($0) && !completedPages.contains($0) ? .link($0) : nil }
         pendingPage = nil
         continuation = .idle
     }

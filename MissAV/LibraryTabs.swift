@@ -10,8 +10,18 @@ private struct SubmittedSearch {
 }
 
 struct LibraryTabs: View {
-    @StateObject private var catalog = Catalog(page: .home)
+    @AppStorage("library.site") private var site: Site = .missav
     @StateObject private var library = FilmLibrary()
+
+    var body: some View {
+        SiteTabs(site: $site).id(site).environmentObject(library)
+    }
+}
+
+private struct SiteTabs: View {
+    @Binding var site: Site
+    @StateObject private var catalog: Catalog
+    @EnvironmentObject private var library: FilmLibrary
     @Environment(\.horizontalSizeClass) private var contentSizeClass
     @State private var tab = LibraryTab.home
     @StateObject private var previews = CardPreviewSelection()
@@ -19,13 +29,22 @@ struct LibraryTabs: View {
     @State private var submitted: SubmittedSearch?
     @State private var queryBeforeDetail: String?
 
+    init(site: Binding<Site>) {
+        _site = site
+        let selected = site.wrappedValue
+        let url = selected == .missav ? selected.home : selected.home.appending(component: "search")
+        _catalog = StateObject(wrappedValue: Catalog(url: url, page: selected == .missav ? .home : .listing))
+    }
+
     var body: some View {
         TabView(selection: $tab) {
             Tab("首页", systemImage: "house", value: .home) {
-                tabPage { open in HomeView(catalog: catalog, openDetail: open) }
+                tabPage { open in HomeView(catalog: catalog, site: $site, openDetail: open) }
             }
-            Tab("发现", systemImage: "safari", value: .discover) {
-                tabPage { _ in DiscoverView(catalog: catalog) }
+            if site == .missav {
+                Tab("发现", systemImage: "safari", value: .discover) {
+                    tabPage { _ in DiscoverView(catalog: catalog) }
+                }
             }
             Tab("收藏", systemImage: "heart", value: .favorites) {
                 tabPage { open in FavoritesView(openDetail: open) }
@@ -47,7 +66,7 @@ struct LibraryTabs: View {
                         }
                     }
                 }
-                .searchable(text: $query, prompt: "片名或番号")
+                .searchable(text: $query, prompt: site == .hanime1 ? "搜索 Hanime1 片名" : "片名或番号")
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .onSubmit(of: .search) { performSearch(query) }
@@ -57,7 +76,6 @@ struct LibraryTabs: View {
         .tabBarMinimizeBehavior(.onScrollDown)
         .environment(\.horizontalSizeClass, .compact)
         .tint(rose)
-        .environmentObject(library)
         .environmentObject(previews)
         .onChange(of: tab) { previews.active.removeAll() }
         .onChange(of: query) { _, value in
@@ -482,7 +500,8 @@ private struct FilmSearchView: View {
     private func localMatches(_ keyword: String) -> [Film] {
         var seen = Set<String>()
         return (catalog.films + library.favorites + library.history.map(\.film)).filter {
-            ($0.title.localizedCaseInsensitiveContains(keyword) || $0.code.localizedCaseInsensitiveContains(keyword)) &&
+            $0.site == catalog.site &&
+                ($0.title.localizedCaseInsensitiveContains(keyword) || $0.code.localizedCaseInsensitiveContains(keyword)) &&
                 seen.insert($0.libraryKey).inserted
         }
     }

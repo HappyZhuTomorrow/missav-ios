@@ -6,8 +6,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: 5.0
-    MARKETING_VERSION: 1.0.17
-    CURRENT_PROJECT_VERSION: 22
+    MARKETING_VERSION: 1.1.0
+    CURRENT_PROJECT_VERSION: 23
     TARGETED_DEVICE_FAMILY: "1,2"
 targets:
   MissAV:
@@ -15,7 +15,9 @@ targets:
     platform: iOS
     sources:
       - path: MissAV
-        excludes: ["Catalog.js", "FilmMedia.js", "PlaylistObserver.js", "Info.plist"]
+        excludes: ["Catalog.js", "HanimeCatalog.js", "FilmMedia.js", "PlaylistObserver.js", "Info.plist"]
+      - path: MissAV/HanimeCatalog.js
+        buildPhase: resources
       - path: MissAV/PlaylistObserver.js
         buildPhase: resources
       - path: MissAV/FilmMedia.js

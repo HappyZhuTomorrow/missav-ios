@@ -5,6 +5,7 @@ let rose = Color(red: 1.0, green: 0.48, blue: 0.69)
 
 struct HomeView: View {
     @ObservedObject var catalog: Catalog
+    @Binding var site: Site
     let openDetail: (Film) -> Void
     @State private var position = ScrollPosition(edge: .top)
     @State private var atTop = true
@@ -18,15 +19,20 @@ struct HomeView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .principal) {
-                    HStack(spacing: 0) {
-                        Text("Miss").foregroundStyle(.primary)
-                        Text("AV").foregroundStyle(rose)
+                    Menu {
+                        Picker("片源", selection: $site) {
+                            ForEach(Site.allCases, id: \.self) { Text($0.title).tag($0) }
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(catalog.site.title).font(.headline)
+                            Image(systemName: "chevron.down").font(.caption2)
+                        }
                     }
-                    .font(.system(size: 22, weight: .heavy, design: .rounded).italic())
-                    .accessibilityLabel("MissAV")
+                    .accessibilityLabel("切换片源，当前 " + catalog.site.title)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("刷新推荐", systemImage: "arrow.clockwise", action: refreshRecommendations)
+                    Button("刷新", systemImage: "arrow.clockwise", action: refreshRecommendations)
                 }
             }
     }
@@ -54,9 +60,9 @@ struct HomeView: View {
     private var catalogue: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                Text("推荐给你").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                Text(catalog.isRecommendationFeed ? "推荐给你" : "浏览影片").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
                 if catalog.state == .loading || catalog.isRetrying {
-                    ProgressView("正在更新推荐")
+                    ProgressView("正在载入影片")
                 } else if case .error(let message) = catalog.state {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(message).font(.footnote).foregroundStyle(.secondary)
@@ -68,7 +74,7 @@ struct HomeView: View {
                         .id(first.id).accessibilityIdentifier("hero")
                     FilmGrid(films: Array(catalog.films.dropFirst()), openDetail: openDetail)
                 } else {
-                    Text("站点暂无推荐影片").foregroundStyle(.secondary)
+                    Text(catalog.isRecommendationFeed ? "站点暂无推荐影片" : "站点暂无影片").foregroundStyle(.secondary)
                 }
                 CatalogContinuation(catalog: catalog)
             }
