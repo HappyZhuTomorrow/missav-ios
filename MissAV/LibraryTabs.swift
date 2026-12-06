@@ -71,7 +71,10 @@ struct LibraryTabs: View {
         let keyword = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !keyword.isEmpty else { return }
         query = keyword
-        submitted = SubmittedSearch(keyword: keyword, results: Catalog(url: catalog.searchURL(for: keyword)))
+        let terms = library.searchScript.terms(for: keyword)
+        let results = Catalog(url: catalog.searchURL(for: terms.first),
+                              fallbackSearchURL: terms.fallback.map { catalog.searchURL(for: $0) })
+        submitted = SubmittedSearch(keyword: keyword, results: results)
         library.recordSearch(keyword)
     }
 
@@ -400,6 +403,14 @@ private struct MineView: View {
                 }
                 Toggle("记录观看进度", isOn: $library.remembersHistory)
             }
+            Section("搜索偏好") {
+                Picker("搜索用字", selection: $library.searchScript) {
+                    ForEach(SearchScript.allCases, id: \.self) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .pickerStyle(.navigationLink)
+            }
             Section {
                 LabeledContent("版本", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—")
             }
@@ -446,9 +457,16 @@ private struct FilmSearchView: View {
     private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private var matches: [Film] {
+        let terms = library.searchScript.terms(for: term)
+        let first = localMatches(terms.first)
+        if first.isEmpty, let fallback = terms.fallback { return localMatches(fallback) }
+        return first
+    }
+
+    private func localMatches(_ keyword: String) -> [Film] {
         var seen = Set<String>()
         return (catalog.films + library.favorites + library.history.map(\.film)).filter {
-            ($0.title.localizedCaseInsensitiveContains(term) || $0.code.localizedCaseInsensitiveContains(term)) &&
+            ($0.title.localizedCaseInsensitiveContains(keyword) || $0.code.localizedCaseInsensitiveContains(keyword)) &&
                 seen.insert($0.libraryKey).inserted
         }
     }

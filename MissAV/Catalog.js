@@ -24,6 +24,14 @@
     const u = url(a?.getAttribute("href"));
     return onSite(u) ? u : null;
   };
+  const input = document.querySelector('form input[type="search"], form input[name="keyword"], form input[name="q"]');
+  const params = new URLSearchParams(location.search);
+  const isSearch = mode === "listing" && (/\/search(?:\/|$)/i.test(location.pathname) ||
+    [input?.name, "q", "keyword"].some(key => key && params.has(key)));
+  const resultHeading = isSearch && root.querySelector("h1");
+  const searchSection = resultHeading && resultHeading.closest(".content-without-search,main,[role=main]");
+  const searchGrid = searchSection && [...searchSection.querySelectorAll(".grid.grid-cols-2")].find(el =>
+    !el.closest("footer,nav,header") && (resultHeading.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING));
   // Sort and page links belong to this list. Keep its keyword and filters when the
   // site writes a relative link containing only the parameter that changed.
   const listPath = u => u.pathname.replace(/^\/dm\d+(?=\/)/i, "").replace(/\/$/, "");
@@ -415,6 +423,7 @@
     return {img: card.querySelector("img"), link, key: pathKey(local(link)), card};
   }) : Array.from(covers, ([img, cover]) => ({img, ...cover}));
   for (const {img, link, key, card} of candidates) {
+    if (searchGrid && !searchGrid.contains(link)) continue;
     if (mode === "home" && !inRecommendations(img)) continue;
     const tile = card || img.closest(".thumbnail, article, [data-video-id]");
     const page = local(link);
@@ -423,7 +432,7 @@
     if (items.has(page.href) || (!card && pathKey(page) === pathKey(location))) continue;
     if (detailPage && !card && (!isRelatedCard(img) || !visible(img))) continue;
     const slug = page.pathname.split("/").filter(Boolean).pop() || "";
-    if (card && (!slug || /^(?:undefined|null)$/i.test(slug))) continue;
+    if ((card || isSearch) && (!slug || /^(?:undefined|null)$/i.test(slug))) continue;
     if (!tile && !/^(?=.*\d)[a-z\d]+(?:[-_][a-z\d]+)+$/i.test(slug)) continue;
     if (taxonomy.test(page.pathname) || /\/(makers|series|labels|directors|search)(\/|$)/i.test(page.pathname)) continue;
     const container = card || cardFor(img, link, key);
@@ -507,20 +516,33 @@
     if (/\/(?:new|today-hot|weekly-hot|monthly-hot|actresses|genres)\/?$/i.test(u.pathname))
       feeds.set(u.href, {name, url: u.href});
   }
-  const input = document.querySelector('form input[type="search"], form input[name="keyword"], form input[name="q"]');
   const form = input?.form, action = url(form?.getAttribute("action"));
   const hasSearch = form?.method.toLowerCase() === "get" && action?.origin === location.origin &&
     /\/search(?:\/|$)/i.test(action.pathname) && input.name && !form.hasAttribute("onsubmit");
-  const isSearch = /\/search(?:\/|$)/i.test(location.pathname) || new URLSearchParams(location.search).has(input?.name || "q");
   const main = document.querySelector("main") || document.body;
-  const empty = !items.size && (isSearch || taxonomy.test(location.pathname)) &&
+  const empty = !isSearch && !items.size && taxonomy.test(location.pathname) &&
     /没有.{0,10}(?:结果|影片)|沒有.{0,10}(?:結果|影片)|未找到|找不到|无搜索结果|no (?:videos?|results?)|0 (?:results|videos)/i.test(main.innerText);
+  // Completed searches can contain only a blank promotional tile and no empty-state text.
+  // Leave partial pages, challenges and delayed film cards in the loading path.
+  let emptySearch = false;
+  if (resultHeading && !items.size && document.readyState === "complete") {
+    const scope = searchSection || main;
+    const busy = [...scope.querySelectorAll('[aria-busy=true],[role=progressbar],.animate-spin')].some(visible);
+    const emptyMessage = /^(?:(?:没有|沒有|未找到|找不到|無|无).{0,24}(?:[结結]果|影片)|no (?:search )?(?:results|videos)(?: found)?|0 results)[。.!！]?$/i;
+    const explicit = [...scope.querySelectorAll('p,span,div,[role=status]')].some(el =>
+      !el.childElementCount && !el.closest("h1,header,footer,nav,form") && visible(el) && emptyMessage.test(compact(el.textContent)));
+    const hasResultLink = searchGrid && [...searchGrid.querySelectorAll("a[href]")].some(a => {
+      const target = local(a);
+      return target && listPath(target) !== listPath(location) && !/\/(?:undefined|null)\/?$/.test(target.pathname);
+    });
+    emptySearch = !busy && (explicit || !!searchGrid && !hasResultLink);
+  }
   if (recommendationHeading && !items.size) recommendationHeading.scrollIntoView({block: "start"});
   const noRecommendations = recommendationHeading && !items.size &&
     [...root.querySelectorAll("p,span,div")].some(el => !el.childElementCount && inRecommendations(el) && visible(el) &&
       /^(?:暂无推荐(?:影片)?|暫無推薦(?:影片)?|没有推荐影片|沒有推薦影片|no recommendations)[。.!！]?$/i.test(compact(el.textContent)));
   const home = mode === "home" ? {found: !!recommendationHeading, more: !!moreControl, busy: recommendationBusy, empty: !!noRecommendations} : undefined;
-  return JSON.stringify({films: [...items.values()], home, feeds: [...feeds.values()], empty, next: nextPage(),
+  return JSON.stringify({films: [...items.values()], home, feeds: [...feeds.values()], empty, emptySearch, next: nextPage(),
     controls: mode === "listing" ? listingControls() : undefined,
     searchAction: hasSearch ? action.href : null, searchField: hasSearch ? input.name : null});
 })

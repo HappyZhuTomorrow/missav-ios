@@ -1,6 +1,31 @@
 import Foundation
 import Combine
 
+enum SearchScript: String, CaseIterable {
+    case traditional, simplified, simplifiedThenTraditional
+
+    var title: String {
+        switch self {
+        case .traditional: return "使用繁体"
+        case .simplified: return "使用简体"
+        case .simplifiedThenTraditional: return "简体无结果时再搜繁体"
+        }
+    }
+
+    func terms(for keyword: String) -> (first: String, fallback: String?) {
+        func convert(_ identifier: String) -> String {
+            keyword.applyingTransform(StringTransform(rawValue: identifier), reverse: false) ?? keyword
+        }
+        switch self {
+        case .traditional: return (convert("Hans-Hant"), nil)
+        case .simplified: return (convert("Hant-Hans"), nil)
+        case .simplifiedThenTraditional:
+            let simplified = convert("Hant-Hans"), traditional = convert("Hans-Hant")
+            return (simplified, traditional == simplified ? nil : traditional)
+        }
+    }
+}
+
 struct WatchEntry: Codable, Identifiable, Equatable {
     var film: Film
     let seconds: Double
@@ -20,6 +45,9 @@ final class FilmLibrary: ObservableObject {
     @Published var remembersHistory: Bool {
         didSet { UserDefaults.standard.set(remembersHistory, forKey: "library.remembersHistory") }
     }
+    @Published var searchScript: SearchScript {
+        didSet { UserDefaults.standard.set(searchScript.rawValue, forKey: "library.searchScript") }
+    }
 
     init() {
         let defaults = UserDefaults.standard
@@ -27,6 +55,7 @@ final class FilmLibrary: ObservableObject {
         history = defaults.data(forKey: "library.history").flatMap { try? JSONDecoder().decode([WatchEntry].self, from: $0) } ?? []
         searchHistory = defaults.stringArray(forKey: "library.searchHistory") ?? []
         remembersHistory = defaults.object(forKey: "library.remembersHistory") as? Bool ?? true
+        searchScript = defaults.string(forKey: "library.searchScript").flatMap(SearchScript.init(rawValue:)) ?? .simplifiedThenTraditional
     }
 
     func contains(_ film: Film) -> Bool { favorites.contains { $0.libraryKey == film.libraryKey } }

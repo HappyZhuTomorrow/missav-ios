@@ -122,6 +122,7 @@ private struct Listing: Decodable {
     let directory: [CatalogLink]?
     let feeds: [CatalogLink]?
     let empty: Bool?
+    let emptySearch: Bool?
     let gate: Bool?
     let next: URL?
     let searchAction: URL?
@@ -140,6 +141,7 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
     @Published private(set) var directory: [CatalogLink] = []
     @Published private(set) var controls: ListingControls?
     private var listStartURL: URL?
+    private var fallbackSearchURL: URL?
     private var pageNumbers: [URL: Int] = [:]
     private var firstDisplayedPage = 1
     private var feeds: [CatalogLink] = []
@@ -163,8 +165,9 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
     private let extractor = Bundle.main.url(forResource: "Catalog", withExtension: "js")
         .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
 
-    init(url: URL = Site.home, page: CatalogPage = .listing) {
+    init(url: URL = Site.home, page: CatalogPage = .listing, fallbackSearchURL: URL? = nil) {
         self.page = page
+        self.fallbackSearchURL = fallbackSearchURL
         super.init(entry: url)
         webView.frame.size = CGSize(width: 390, height: 780)
         webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
@@ -235,6 +238,7 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
 
     private func replaceListing(with url: URL) {
         guard active, state == .ready, Site.allows(url) else { return }
+        fallbackSearchURL = nil
         listStartURL = url
         open()
     }
@@ -459,11 +463,13 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
             defer { if !Task.isCancelled { self?.reading = nil } }
             var attempt = 0
             var pollsWithoutMore = 0
+            var emptySearchPolls = 0
             while !Task.isCancelled {
                 guard let self else { return }
                 if let raw = try? await self.evaluate("(\(extractor))('\(self.page.rawValue)')") as? String,
                    let listing = try? JSONDecoder().decode(Listing.self, from: Data(raw.utf8)), !Task.isCancelled {
                     let films = listing.films.filter { Site.allows($0.url) }
+                    emptySearchPolls = listing.emptySearch == true ? emptySearchPolls + 1 : 0
                     if self.page == .home, let recommendations = listing.home {
                         self.feeds = (listing.feeds ?? []).filter { Site.allows($0.url) }
                         self.action = listing.searchAction.flatMap { Site.allows($0) ? $0 : nil }
@@ -510,7 +516,15 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
                             self.state = .ready
                             return
                         }
-                    } else if self.page == .listing && (!films.isEmpty || listing.empty == true) {
+                    } else if self.page == .listing && (!films.isEmpty || listing.empty == true || emptySearchPolls >= 3) {
+                        let fallback = self.fallbackSearchURL
+                        self.fallbackSearchURL = nil
+                        if films.isEmpty, emptySearchPolls >= 3, self.pendingPage == nil,
+                           self.listStartURL == nil, let fallback, Site.allows(fallback) {
+                            self.listStartURL = fallback
+                            self.open()
+                            return
+                        }
                         self.receive(listing, films: films, entries: [])
                         self.state = .ready
                         return
