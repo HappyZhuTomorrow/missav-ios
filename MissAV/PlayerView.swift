@@ -3,14 +3,17 @@ import SwiftUI
 struct PlayerView: View {
     @State private var current: Film
     @State private var episodes: [Film]
+    let diagnosticHistory: [NativePlaybackTrace]
 
-    init(film: Film, episodes: [Film]) {
+    init(film: Film, episodes: [Film], diagnosticHistory: [NativePlaybackTrace] = []) {
         _current = State(initialValue: film)
         _episodes = State(initialValue: episodes)
+        self.diagnosticHistory = diagnosticHistory
     }
 
     var body: some View {
-        EpisodePlayer(film: current, episodes: $episodes) { episode in
+        EpisodePlayer(film: current, episodes: $episodes,
+                      diagnosticHistory: diagnosticHistory.filter { $0.filmKey == current.libraryKey }) { episode in
             if current.libraryKey != episode.libraryKey { current = episode }
         }
         .id(current.libraryKey)
@@ -31,11 +34,13 @@ private struct EpisodePlayer: View {
     @State private var jumpOpen = false
     @State private var confirmingSite = false
 
-    init(film: Film, episodes: Binding<[Film]>, selectEpisode: @escaping (Film) -> Void) {
+    init(film: Film, episodes: Binding<[Film]>, diagnosticHistory: [NativePlaybackTrace],
+         selectEpisode: @escaping (Film) -> Void) {
         self.film = film
         _episodes = episodes
         self.selectEpisode = selectEpisode
-        _session = StateObject(wrappedValue: Playback(entry: film.url, readsEpisodes: true))
+        _session = StateObject(wrappedValue: Playback(entry: film.url, readsEpisodes: true,
+                                                       diagnosticHistory: diagnosticHistory))
     }
 
     var body: some View {
@@ -137,6 +142,11 @@ private struct EpisodePlayer: View {
             }
             .accessibilityLabel(library.contains(film) ? "取消收藏" : "收藏影片")
             Menu {
+                if session.recordingDiagnostics {
+                    Button("复制原生播放诊断", systemImage: "doc.on.doc") {
+                        UIPasteboard.general.string = session.nativeDiagnosticReport
+                    }
+                }
                 Button("跳至指定时间", systemImage: "clock") { jumpOpen = true }
                     .disabled(!session.timeline.canSeek || session.mode != .native)
                 Button("重新载入影片", systemImage: "arrow.clockwise", action: session.reloadFilm)
@@ -201,10 +211,10 @@ struct PlaybackVerification: ViewModifier {
                                     HStack {
                                         Link("用浏览器打开影片", destination: session.entry)
                                         Spacer()
-                                        if session.handoffMessage != nil || session.webPlaylistReport != nil {
+                                        if session.recordingDiagnostics || session.handoffMessage != nil || session.webPlaylistReport != nil {
                                             Button("复制诊断") {
                                                 UIPasteboard.general.string = [session.site.filmID(for: session.entry),
-                                                    session.handoffMessage, session.webPlaylistReport]
+                                                    session.handoffMessage, session.webPlaylistReport, session.nativeDiagnosticReport]
                                                     .compactMap { $0 }.joined(separator: "\n")
                                             }
                                         }

@@ -112,9 +112,12 @@ final class MediaSessionRelay: NSObject, URLSessionDataDelegate, @unchecked Send
     }
     private let uriPattern = try! NSRegularExpression(pattern: #"(?<![A-Z0-9-])URI="([^"]+)""#)
     private var webCookies: [HTTPCookie]
+    typealias ResponseObserver = @Sendable (HTTPURLResponse, String, Bool, Date) -> Void
+    private let responseObserver: ResponseObserver?
 
-    init(source: FilmSource) {
+    init(source: FilmSource, responseObserver: ResponseObserver? = nil) {
         self.source = source
+        self.responseObserver = responseObserver
         webCookies = source.cookies
         playlists = source.playlists
     }
@@ -276,6 +279,13 @@ final class MediaSessionRelay: NSObject, URLSessionDataDelegate, @unchecked Send
             return completionHandler(.cancel)
         }
         transfer.response = http
+        if let responseObserver {
+            let url = dataTask.originalRequest?.url
+            let playlist = url.map { playlists.contains($0) || $0.pathExtension.lowercased() == "m3u8" } == true ||
+                http.mimeType?.lowercased().contains("mpegurl") == true
+            let kind = playlist ? (url == source.url ? "入口清单" : "后续清单") : "媒体资源"
+            responseObserver(http, kind, playlist, Date())
+        }
         guard (200..<300).contains(http.statusCode) else {
             let url = dataTask.originalRequest?.url
             let kind = url.map { playlists.contains($0) || $0.pathExtension.lowercased() == "m3u8" } == true

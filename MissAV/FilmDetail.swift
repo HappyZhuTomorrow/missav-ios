@@ -8,6 +8,8 @@ struct FilmDetail: View {
     @EnvironmentObject private var library: FilmLibrary
     @EnvironmentObject private var previews: CardPreviewSelection
     @State private var playerFilm: Film?
+    @State private var recordingPlayback = false
+    @State private var diagnosticHistory = [NativePlaybackTrace]()
     @State private var showingSite = false
 
     private var film: Film {
@@ -76,6 +78,15 @@ struct FilmDetail: View {
             }
         }
         .navigationTitle("影片详情").navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button("诊断原生播放", systemImage: "waveform.path.ecg") { startPlayback(recording: true) }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }.accessibilityLabel("影片选项")
+            }
+        }
         .toolbar(.hidden, for: .tabBar)
         .onAppear { page.activate() }
         .onDisappear { page.deactivate() }
@@ -83,12 +94,20 @@ struct FilmDetail: View {
         .onChange(of: page.films) { _, related in library.updateMetadata(from: related) }
         .modifier(CatalogVerification(catalog: page, presented: $showingSite))
         .fullScreenCover(item: $playerFilm) { selected in
-            PlayerView(film: selected, episodes: page.episodes).preferredColorScheme(.dark)
+            PlayerView(film: selected, episodes: page.episodes,
+                       diagnosticHistory: recordingPlayback ? diagnosticHistory : []).preferredColorScheme(.dark)
         }
     }
 
-    private func play() {
+    private func play() { startPlayback(recording: false) }
+
+    private func startPlayback(recording: Bool) {
         previews.stopAll.send()
+        recordingPlayback = recording
+        if recording {
+            diagnosticHistory = Array(diagnosticHistory.filter { $0.filmKey == film.libraryKey }.suffix(2))
+            diagnosticHistory.append(NativePlaybackTrace(film: film))
+        }
         playerFilm = film
     }
 

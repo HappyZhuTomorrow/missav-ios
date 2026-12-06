@@ -49,13 +49,23 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
     private var itemObservation: NSKeyValueObservation?
     private var playbackObservation: NSKeyValueObservation?
     private var failureObserver: NSObjectProtocol?
+    private let diagnosticHistory: [NativePlaybackTrace]
+    private var tracedItem: NativePlaybackTrace.Item?
+    private var metricTask: Task<Void, Never>?
+
+    var recordingDiagnostics: Bool { !diagnosticHistory.isEmpty }
+    var nativeDiagnosticReport: String? {
+        recordingDiagnostics ? diagnosticHistory.map(\.report).joined(separator: "\n\n") : nil
+    }
 
     private let excerptLength: Double?
     private let readsEpisodes: Bool
     var usingSystemControls = false
 
-    init(entry: URL, excerptLength: Double? = nil, readsEpisodes: Bool = false) {
+    init(entry: URL, excerptLength: Double? = nil, readsEpisodes: Bool = false,
+         diagnosticHistory: [NativePlaybackTrace] = []) {
         self.excerptLength = excerptLength
+        self.diagnosticHistory = diagnosticHistory
         self.readsEpisodes = readsEpisodes && Site.matching(entry) == .hanime1
         super.init(entry: entry, allowsMutedPreparation: true)
         webView.frame.size = CGSize(width: 390, height: 700)
@@ -289,10 +299,14 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
         install(AVURLAsset(url: source.url, options: options), resumeAt: seconds)
     }
 
-    private func install(_ asset: AVURLAsset, resumeAt seconds: Double) {
+    private func install(_ asset: AVURLAsset, resumeAt seconds: Double, relayTrace: NativePlaybackTrace.Item? = nil) {
         removeItem()
         status = "正在缓冲"
         let item = AVPlayerItem(asset: asset)
+        if let trace = diagnosticHistory.last {
+            tracedItem = relayTrace ?? trace.beginItem(route: preparingHandoff ? "网页切回原生" : "原生直连", entry: source?.url)
+            metricTask = tracedItem?.observe(item)
+        }
         if let excerptLength {
             item.forwardPlaybackEndTime = CMTime(seconds: excerptLength, preferredTimescale: 600)
             item.preferredForwardBufferDuration = 2
@@ -373,6 +387,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
         if playingSince == nil { playingSince = Date() }
         timeout?.cancel()
         status = "正在播放"
+        tracedItem?.note("原生开始播放", once: true)
         playing = true
         hasPlayed = true
     }
@@ -404,6 +419,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
 
     private func performSeek(to target: Double, restoring: Bool = false) {
         guard let item = player.currentItem else { return }
+        tracedItem?.note((restoring ? "恢复进度 " : "跳转 ") + PlayerPreferences.clock(target))
         seekSequence += 1
         let request = seekSequence
         resumeTime = target
@@ -639,6 +655,12 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
         let cause = error ?? (item.error as NSError?)
         let log = item.errorLog()?.events.last
         let upstream = relay?.recentFailure
+        if let tracedItem {
+            if let upstream { tracedItem.note("本机会话上游 · " + upstream.reason) }
+            tracedItem.recordFailingURLs(error)
+            tracedItem.recordFailingURLs(item.error as NSError?)
+            tracedItem.note("原生播放失败 · " + handoffFailure(item, error: error, detail: detail, source: source))
+        }
         let httpStatus = upstream?.httpStatus ?? log?.errorStatusCode
         if httpStatus == 401 || httpStatus == 403 { deniedMediaURL = source.url }
         if preparingHandoff {
@@ -678,7 +700,14 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
         removeItem()
         mode = .loading
         status = "正在使用站点会话连接片源"
-        let next = MediaSessionRelay(source: source)
+        let trace = diagnosticHistory.last?.beginItem(route: "原生经本机会话", entry: source.url)
+        var observer: MediaSessionRelay.ResponseObserver?
+        if let trace {
+            observer = { response, kind, playlist, date in
+                Task { @MainActor in trace.recordUpstream(response, kind: kind, isPlaylist: playlist, at: date) }
+            }
+        }
+        let next = MediaSessionRelay(source: source, responseObserver: observer)
         relay = next
         cookiesDidChange(in: webView.configuration.websiteDataStore.httpCookieStore)
         let current = generation
@@ -689,9 +718,10 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
                     next.stop()
                     return
                 }
-                self.install(AVURLAsset(url: local), resumeAt: self.resumeTime)
+                self.install(AVURLAsset(url: local), resumeAt: self.resumeTime, relayTrace: trace)
             } catch {
                 guard let self, self.active, self.generation == current else { return }
+                trace?.note("未能建立本机会话")
                 self.showError("无法建立媒体会话，请重新载入影片。")
             }
         }
@@ -712,6 +742,16 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
     }
 
     private func removeItem() {
+        if let task = metricTask {
+            // Final request metrics can arrive after AVPlayerItem.status changes to failed.
+            // The task writes only to the removed item's diagnostic record.
+            Task {
+                try? await Task.sleep(for: .seconds(3))
+                task.cancel()
+            }
+            metricTask = nil
+            tracedItem = nil
+        }
         timeout?.cancel()
         seekSequence += 1
         pendingSeek = nil
