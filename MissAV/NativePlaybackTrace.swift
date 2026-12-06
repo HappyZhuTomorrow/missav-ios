@@ -56,18 +56,24 @@ final class NativePlaybackTrace {
             let keys = item.metrics(forType: AVMetricContentKeyRequestEvent.self)
             let requests = playlists.chronologicalMerge(with: segments, keys)
             return Task {
-                for await (event, _) in requests {
-                    guard !Task.isCancelled else { break }
-                    switch event {
-                    case let playlist as AVMetricHLSPlaylistRequestEvent:
-                        record(playlist.isMultivariantPlaylist ? "主清单" : "媒体清单",
-                               resource: playlist.mediaResourceRequestEvent, url: playlist.url, playlist: true)
-                    case let segment as AVMetricHLSMediaSegmentRequestEvent:
-                        record("分片", resource: segment.mediaResourceRequestEvent, url: segment.url)
-                    case let key as AVMetricContentKeyRequestEvent:
-                        record("密钥", resource: key.mediaResourceRequestEvent, url: nil)
-                    default: break
+                do {
+                    for try await (event, _) in requests {
+                        guard !Task.isCancelled else { return }
+                        switch event {
+                        case let playlist as AVMetricHLSPlaylistRequestEvent:
+                            record(playlist.isMultivariantPlaylist ? "主清单" : "媒体清单",
+                                   resource: playlist.mediaResourceRequestEvent, url: playlist.url, playlist: true)
+                        case let segment as AVMetricHLSMediaSegmentRequestEvent:
+                            record("分片", resource: segment.mediaResourceRequestEvent, url: segment.url)
+                        case let key as AVMetricContentKeyRequestEvent:
+                            record("密钥", resource: key.mediaResourceRequestEvent, url: nil)
+                        default: break
+                        }
                     }
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    let cause = error as NSError
+                    note("系统诊断流已结束 · \(cause.domain) \(cause.code)")
                 }
             }
         }
