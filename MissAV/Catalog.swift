@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import Network
 import WebKit
 
 struct Film: Identifiable, Hashable, Codable {
@@ -81,6 +82,28 @@ private struct Recommendations: Decodable {
     let found: Bool
     let more: Bool
     let busy: Bool
+    let empty: Bool
+}
+
+@MainActor
+private final class CatalogNetwork {
+    struct Route: Equatable {
+        let online: Bool
+        let interfaces: [Int]
+    }
+
+    static let shared = CatalogNetwork()
+    let updates = CurrentValueSubject<Route?, Never>(nil)
+    private let monitor = NWPathMonitor()
+
+    private init() {
+        monitor.pathUpdateHandler = { [weak self] path in
+            let route = Route(online: path.status == .satisfied,
+                              interfaces: path.availableInterfaces.filter { path.usesInterfaceType($0.type) }.map(\.index).sorted())
+            Task { @MainActor [weak self] in self?.updates.send(route) }
+        }
+        monitor.start(queue: DispatchQueue(label: "MissAV.catalog.network"))
+    }
 }
 
 private struct Listing: Decodable {
@@ -117,6 +140,12 @@ final class Catalog: WebSession, ObservableObject {
     private var field: String?
     private let page: CatalogPage
     private var reading: Task<Void, Never>?
+    private var networkChanges: AnyCancellable?
+    @Published private var retryTask: Task<Void, Never>?
+    private var retryCount = 0
+    private var needsRecovery = false
+    private var awaitingHomeBatch = true
+    private var clickedMore = false
     private var active = false
     private let extractor = Bundle.main.url(forResource: "Catalog", withExtension: "js")
         .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
@@ -129,6 +158,7 @@ final class Catalog: WebSession, ObservableObject {
     }
 
     var isRecommendationFeed: Bool { page == .home }
+    var isRetrying: Bool { retryTask != nil }
 
     func link(to channel: BrowseChannel) -> CatalogLink {
         let siteURL = feeds.first { $0.url.lastPathComponent == channel.rawValue }?.url
@@ -149,73 +179,212 @@ final class Catalog: WebSession, ObservableObject {
     func loadMore(retrying: Bool = false) {
         guard active, state == .ready, pendingPage == nil, let cursor,
               continuation == .idle || retrying else { return }
-        reading?.cancel()
+        if retrying {
+            if needsRecovery {
+                retryCount = 0
+                retryInterruptedLoad()
+                return
+            }
+            clickedMore = false
+        }
+        cancelReading()
         pendingPage = cursor
         continuation = .loading
         switch cursor {
-        case .link(let url): webView.load(URLRequest(url: url))
-        case .recommendations: readPage(advanceRecommendations: true)
+        case .link(let url): load(URLRequest(url: url))
+        case .recommendations: readPage()
         }
     }
 
     override func open() {
+        resetRecovery()
         openFirstPage(cachePolicy: .useProtocolCachePolicy)
     }
 
     func refresh() {
-        guard state != .loading else { return }
+        guard page == .home || state != .loading else { return }
+        resetRecovery()
         openFirstPage(cachePolicy: .reloadIgnoringLocalCacheData)
     }
 
     private func openFirstPage(cachePolicy: URLRequest.CachePolicy) {
-        reading?.cancel()
+        cancelReading()
         pendingPage = nil
         cursor = nil
         completedPages.removeAll()
         filmKeys.removeAll()
         directoryKeys.removeAll()
-        films.removeAll()
+        if page != .home { films.removeAll() }
+        awaitingHomeBatch = true
+        clickedMore = false
         metadata = nil
         canUseRelatedFallback = false
         directory.removeAll()
         continuation = .idle
         state = .loading
-        webView.load(URLRequest(url: entry, cachePolicy: cachePolicy))
+        load(URLRequest(url: entry, cachePolicy: cachePolicy))
     }
 
     func activate() {
         guard !active else { return }
         active = true
+        retryCount = 0
+        let updates = CatalogNetwork.shared.updates
+        var previous = updates.value
+        networkChanges = updates.removeDuplicates().sink { [weak self] route in
+            let changed = previous != nil && previous != route
+            previous = route
+            guard let self, route?.online == true else { return }
+            self.retryCount = 0
+            if self.needsRecovery { self.scheduleRetry() }
+            else if changed && (self.state == .loading || self.continuation == .loading) {
+                self.retryInterruptedLoad()
+            }
+        }
+        if needsRecovery { scheduleRetry(); return }
+        let canRead = !webView.isLoading || (page == .home && hasCommittedDocument)
         if pendingPage != nil {
-            if !webView.isLoading { loaded() }
-        } else if webView.url == nil && state != .ready { open() }
-        else if !webView.isLoading && (state != .ready || (page == .detail && films.isEmpty)) { loaded() }
+            if canRead { readPage() }
+        } else if webView.url == nil && !webView.isLoading && state != .ready { open() }
+        else if canRead && (state != .ready || (page == .home && awaitingHomeBatch) ||
+                            (page == .detail && films.isEmpty)) { readPage() }
     }
 
     func deactivate() {
         active = false
+        networkChanges = nil
+        retryTask?.cancel()
+        retryTask = nil
+        cancelReading()
+    }
+
+    private func cancelReading() {
         reading?.cancel()
+        reading = nil
     }
 
     override func began() {
-        reading?.cancel()
-        if pendingPage == nil { state = .loading }
+        cancelReading()
+        retryTask?.cancel()
+        retryTask = nil
+        needsRecovery = false
+        if pendingPage == nil {
+            state = .loading
+            awaitingHomeBatch = true
+            if page == .home { filmKeys.removeAll(); cursor = nil }
+        }
     }
 
     override func failed(_ description: String) {
-        reading?.cancel()
+        cancelReading()
         if pendingPage != nil {
             pendingPage = nil
             continuation = .failed(description)
         } else { state = .error(description) }
     }
 
-    override func loaded() {
-        readPage(advanceRecommendations: false)
+    override func interrupted() {
+        recover("本次载入已中断，请重试。")
     }
 
-    private func readPage(advanceRecommendations: Bool) {
-        reading?.cancel()
+    override func navigationFailed(_ error: NSError) {
+        let networkErrors = [NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost, NSURLErrorTimedOut,
+                             NSURLErrorCannotConnectToHost, NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed,
+                             NSURLErrorDataNotAllowed]
+        if error.domain == NSURLErrorDomain && networkErrors.contains(error.code) {
+            recover(error.localizedDescription)
+        } else { failed(error.localizedDescription) }
+    }
+
+    private func recover(_ message: String) {
+        failed(message)
+        needsRecovery = true
+        scheduleRetry()
+    }
+
+    private func resetRecovery() {
+        retryTask?.cancel()
+        retryTask = nil
+        retryCount = 0
+        needsRecovery = false
+    }
+
+    private func scheduleRetry() {
+        guard active, needsRecovery, retryTask == nil, retryCount < 2,
+              CatalogNetwork.shared.updates.value?.online != false else { return }
+        let delay = retryCount == 0 ? 1 : 3
+        retryTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            guard let self else { return }
+            self.retryTask = nil
+            guard self.active, self.needsRecovery, CatalogNetwork.shared.updates.value?.online != false else { return }
+            self.retryCount += 1
+            self.retryInterruptedLoad()
+        }
+    }
+
+    private func retryInterruptedLoad() {
+        retryTask?.cancel()
+        retryTask = nil
+        needsRecovery = false
+        cancelReading()
+        var target = pendingPage
+        if case .failed = continuation { target = cursor }
+        if let target {
+            pendingPage = target
+            continuation = .loading
+            clickedMore = false
+            let url: URL
+            switch target {
+            case .link(let next): url = next
+            case .recommendations: url = entry
+            }
+            load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
+        } else { openFirstPage(cachePolicy: .reloadIgnoringLocalCacheData) }
+    }
+
+    override func committed() {
+        if active, page == .home { readPage() }
+    }
+
+    override func loaded() {
+        guard !needsRecovery else { return }
+        if page == .home && (reading != nil || (state == .ready && pendingPage == nil && !awaitingHomeBatch)) { return }
+        readPage()
+    }
+
+    private func receiveRecommendations(_ status: Recommendations, films incoming: [Film], quietPolls: Int) -> Bool {
+        let firstPage = pendingPage == nil
+        let settled = status.more || quietPolls >= 5
+        var complete = false
+        if status.found && !incoming.isEmpty && (firstPage || (!status.busy && settled)) {
+            let replace = firstPage && filmKeys.isEmpty
+            let new = incoming.filter { filmKeys.insert($0.libraryKey).inserted }
+            if replace { films = new }
+            else if !new.isEmpty { films.append(contentsOf: new) }
+            state = .ready
+            complete = settled && (firstPage || !new.isEmpty)
+        } else if firstPage && status.empty && quietPolls >= 3 {
+            films.removeAll()
+            filmKeys.removeAll()
+            complete = true
+        }
+        // A section with no cards may still be waiting for its first network response.
+        let reachedEnd = !firstPage && quietPolls >= 8 && (!incoming.isEmpty || status.empty)
+        guard complete || reachedEnd else { return false }
+        cursor = status.more ? .recommendations : nil
+        pendingPage = nil
+        continuation = .idle
+        awaitingHomeBatch = false
+        clickedMore = false
+        state = .ready
+        resetRecovery()
+        if firstPage && status.more { loadMore() }
+        return true
+    }
+
+    private func readPage() {
+        cancelReading()
         guard active else { return }
         if state == .ready, let current = webView.url, completedPages.contains(current) {
             if pendingPage != nil {
@@ -227,9 +396,8 @@ final class Catalog: WebSession, ObservableObject {
         }
         guard let extractor else { return failed("缺少影片列表解析文件。") }
         reading = Task { [weak self] in
+            defer { if !Task.isCancelled { self?.reading = nil } }
             var attempt = 0
-            var mayAdvance = advanceRecommendations
-            var requestedBatch = false
             var pollsWithoutMore = 0
             while !Task.isCancelled {
                 guard let self else { return }
@@ -240,37 +408,23 @@ final class Catalog: WebSession, ObservableObject {
                         self.feeds = (listing.feeds ?? []).filter { Site.allows($0.url) }
                         self.action = listing.searchAction.flatMap { Site.allows($0) ? $0 : nil }
                         self.field = listing.searchField
-                        if recommendations.found && self.continuation == .verify {
+                        if self.state == .website {
+                            self.state = .loading
+                            attempt = 0
+                        }
+                        if self.continuation == .verify {
                             self.continuation = .loading
-                            mayAdvance = true
-                            requestedBatch = false
+                            self.clickedMore = false
                             attempt = 0
                         }
                         pollsWithoutMore = recommendations.found && !recommendations.more && !recommendations.busy ? pollsWithoutMore + 1 : 0
-                        let settled = !recommendations.busy && (recommendations.more || pollsWithoutMore >= 3)
-                        let new = settled ? films.filter { self.filmKeys.insert($0.libraryKey).inserted } : []
-                        if !new.isEmpty {
-                            let firstBatch = self.films.isEmpty && self.pendingPage == nil
-                            self.films.append(contentsOf: new)
-                            self.cursor = recommendations.more ? .recommendations : nil
-                            self.pendingPage = nil
-                            self.continuation = .idle
-                            self.state = .ready
-                            if firstBatch && recommendations.more { self.loadMore() }
-                            return
-                        }
-                        if pollsWithoutMore >= 8 {
-                            self.cursor = nil
-                            self.pendingPage = nil
-                            self.continuation = .idle
-                            self.state = .ready
-                            return
-                        }
-                        if recommendations.more && !recommendations.busy && !requestedBatch &&
-                            (mayAdvance || (self.pendingPage == nil && self.films.isEmpty && attempt >= 3)) {
+                        let firstPage = self.pendingPage == nil
+                        if self.receiveRecommendations(recommendations, films: films, quietPolls: pollsWithoutMore) { return }
+                        if recommendations.more && !recommendations.busy && !self.clickedMore &&
+                            (!firstPage || (self.filmKeys.isEmpty && attempt >= 3)) {
                             let action = try? await self.evaluate("(\(extractor))('advanceRecommendations')") as? String
                             guard !Task.isCancelled else { return }
-                            requestedBatch = action == "clicked"
+                            self.clickedMore = action == "clicked"
                         }
                     } else if self.page == .detail, let detail = listing.detail,
                        self.webView.url?.lastPathComponent.lowercased() == self.entry.lastPathComponent.lowercased() {
@@ -285,6 +439,7 @@ final class Catalog: WebSession, ObservableObject {
                         if !related.isEmpty { self.films = related }
                         if attempt >= 8 || (!detail.hasRelatedSection && attempt >= 2) { self.canUseRelatedFallback = true }
                         self.state = .ready
+                        self.resetRecovery()
                         if !actors.isEmpty && !tags.isEmpty && !self.films.isEmpty { return }
                     } else if self.page == .actors || self.page == .tags {
                         let entries = (listing.directory ?? []).filter { Site.allows($0.url) }
@@ -307,7 +462,13 @@ final class Catalog: WebSession, ObservableObject {
                 attempt += 1
                 if self.pendingPage != nil {
                     if attempt >= 16 && self.continuation != .verify {
-                        self.failed("未能读取更多内容。")
+                        if self.page == .home { self.recover("未能载入更多推荐。") }
+                        else { self.failed("未能读取更多内容。") }
+                        return
+                    }
+                } else if self.page == .home {
+                    if attempt >= 16 && self.state != .website {
+                        self.recover("暂时无法载入站点的推荐影片。")
                         return
                     }
                 } else if self.page != .listing {
@@ -315,7 +476,6 @@ final class Catalog: WebSession, ObservableObject {
                         if self.page == .detail, self.state == .ready { self.canUseRelatedFallback = true }
                         if self.state != .ready {
                             switch self.page {
-                            case .home: self.state = .error("暂时无法读取站点的「推荐给你」。")
                             case .detail: self.state = .error("暂时无法读取这部影片的详细资料。")
                             default: self.state = .error("暂时无法读取站点目录。")
                             }
@@ -329,6 +489,7 @@ final class Catalog: WebSession, ObservableObject {
     }
 
     private func receive(_ listing: Listing, films incomingFilms: [Film], entries incomingEntries: [CatalogLink]) {
+        resetRecovery()
         let appending = pendingPage != nil
         if !appending {
             filmKeys.removeAll()

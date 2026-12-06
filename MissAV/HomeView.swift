@@ -11,6 +11,8 @@ struct HomeView: View {
 
     var body: some View {
         CatalogSurface(catalog: catalog) { catalogue }
+            .onAppear { catalog.activate() }
+            .onDisappear { catalog.deactivate() }
             .background { HomeTabReselection(action: returnToTopOrRefresh).frame(width: 0, height: 0) }
             .navigationTitle("首页")
             .navigationBarTitleDisplayMode(.inline)
@@ -25,7 +27,6 @@ struct HomeView: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("刷新推荐", systemImage: "arrow.clockwise", action: refreshRecommendations)
-                        .disabled(catalog.state == .loading)
                 }
             }
     }
@@ -54,6 +55,14 @@ struct HomeView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 Text("推荐给你").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                if catalog.state == .loading || catalog.isRetrying {
+                    ProgressView("正在更新推荐")
+                } else if case .error(let message) = catalog.state {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(message).font(.footnote).foregroundStyle(.secondary)
+                        Button("重新载入", action: refreshRecommendations).buttonStyle(.glass)
+                    }
+                }
                 if let first = catalog.films.first {
                     FilmTile(film: first, featured: true, openDetail: openDetail)
                         .id(first.id).accessibilityIdentifier("hero")

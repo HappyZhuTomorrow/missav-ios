@@ -59,7 +59,6 @@ struct LibraryTabs: View {
         .tint(rose)
         .environmentObject(library)
         .environmentObject(previews)
-        .onAppear { catalog.activate() }
         .onChange(of: tab) { previews.active.removeAll() }
         .onChange(of: query) { _, value in
             if queryBeforeDetail == nil && value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -146,6 +145,7 @@ struct CatalogSurface<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
+        let hasPreviousRecommendations = catalog.isRecommendationFeed && !catalog.films.isEmpty
         ZStack {
             if catalog.isRecommendationFeed && catalog.continuation != .verify {
                 SiteView(webView: catalog.webView)
@@ -154,11 +154,15 @@ struct CatalogSurface<Content: View>: View {
                     .accessibilityHidden(catalog.state != .website)
             }
             switch catalog.state {
-            case .ready: content().frame(maxWidth: .infinity, maxHeight: .infinity).background(ink)
-            case .loading: ink.overlay { ProgressView(loadingLabel) }
-            case .error(let message): LoadError(message: message, retry: catalog.open)
             case .website:
                 if !catalog.isRecommendationFeed { SiteView(webView: catalog.webView) }
+            case .loading where !hasPreviousRecommendations:
+                ink.overlay { ProgressView(loadingLabel) }
+            case .error(let message) where !hasPreviousRecommendations:
+                if catalog.isRetrying { ProgressView("正在重新连接") }
+                else { LoadError(message: message, retry: catalog.open) }
+            default:
+                content().frame(maxWidth: .infinity, maxHeight: .infinity).background(ink)
             }
         }
         .onChange(of: catalog.films, initial: true) { _, films in library.updateMetadata(from: films) }
@@ -216,9 +220,12 @@ struct CatalogContinuation: View {
                 case .loading:
                     ProgressView("正在载入更多").frame(minHeight: 44)
                 case .failed(let message):
-                    VStack(spacing: 6) {
-                        Text(message).font(.footnote).foregroundStyle(.secondary)
-                        Button("重试", action: { catalog.loadMore(retrying: true) }).buttonStyle(.glass)
+                    if catalog.isRetrying { ProgressView("正在重新连接") }
+                    else {
+                        VStack(spacing: 6) {
+                            Text(message).font(.footnote).foregroundStyle(.secondary)
+                            Button("重试", action: { catalog.loadMore(retrying: true) }).buttonStyle(.glass)
+                        }
                     }
                 case .verify:
                     Button("完成站点验证以继续浏览") { showingSite = true }.buttonStyle(.glass)

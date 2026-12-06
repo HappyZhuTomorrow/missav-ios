@@ -108,7 +108,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
         return nil
     }
 
-    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { loaded() }
+    override func committed() { loaded() }
 
     override func loaded() {
         guard active, mode == .loading, source == nil, resolving == nil else { return }
@@ -329,7 +329,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
     private func reloadSource() {
         reset()
         mode = .loading
-        webView.load(URLRequest(url: entry, cachePolicy: .reloadIgnoringLocalCacheData))
+        load(URLRequest(url: entry, cachePolicy: .reloadIgnoringLocalCacheData))
     }
 
     private func bufferedEnd(for item: AVPlayerItem, at position: Double) -> Double {

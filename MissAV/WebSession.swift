@@ -31,6 +31,9 @@ struct SiteView: UIViewRepresentable {
 class WebSession: NSObject, WKNavigationDelegate {
     let webView: WKWebView
     let entry: URL
+    private(set) var hasCommittedDocument = false
+    private var navigation: WKNavigation?
+    private let superseded = NSHashTable<WKNavigation>.weakObjects()
 
     init(entry: URL, autoplay: Bool = false) {
         self.entry = entry
@@ -45,22 +48,60 @@ class WebSession: NSObject, WKNavigationDelegate {
         webView.underPageBackgroundColor = .black
     }
 
-    func open() { webView.load(URLRequest(url: entry)) }
+    func load(_ request: URLRequest) {
+        if let navigation { superseded.add(navigation) }
+        hasCommittedDocument = false
+        navigation = webView.load(request)
+    }
+
+    func open() { load(URLRequest(url: entry)) }
     func began() {}
+    func committed() {}
     func loaded() {}
     func failed(_ description: String) {}
 
-    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) { began() }
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { loaded() }
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { report(error) }
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { report(error) }
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { failed("网页进程已退出，请重新载入。") }
-
-    private func report(_ error: Error) {
-        let error = error as NSError
-        if error.domain == NSURLErrorDomain, error.code == NSURLErrorCancelled { return }
-        failed(error.localizedDescription)
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        guard let navigation, !superseded.contains(navigation) else { return }
+        if let previous = self.navigation, previous !== navigation { superseded.add(previous) }
+        self.navigation = navigation
+        hasCommittedDocument = false
+        began()
     }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        guard let navigation, navigation === self.navigation else { return }
+        hasCommittedDocument = true
+        committed()
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard let navigation, navigation === self.navigation else { return }
+        self.navigation = nil
+        loaded()
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { report(error, for: navigation) }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { report(error, for: navigation) }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        navigation = nil
+        hasCommittedDocument = false
+        failed("网页进程已退出，请重新载入。")
+    }
+
+    private func report(_ error: Error, for request: WKNavigation?) {
+        guard let request, request === navigation else { return }
+        navigation = nil
+        let problem = error as NSError
+        if (problem.domain == "WebKitErrorDomain" && problem.code == 102) ||
+            (problem.domain == NSURLErrorDomain && problem.code == NSURLErrorCancelled) {
+            interrupted()
+        } else {
+            navigationFailed(problem)
+        }
+    }
+
+    func interrupted() {}
+    func navigationFailed(_ error: NSError) { failed(error.localizedDescription) }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
@@ -68,7 +109,7 @@ class WebSession: NSObject, WKNavigationDelegate {
         guard let url = action.request.url, Site.allows(url) else { return decisionHandler(.cancel) }
         if action.targetFrame == nil {
             decisionHandler(.cancel)
-            webView.load(action.request)
+            load(action.request)
         } else {
             decisionHandler(.allow)
         }

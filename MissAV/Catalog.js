@@ -100,11 +100,12 @@
   let inRecommendations = () => false;
   let recommendationHeading, moreControl, recommendationBusy = false;
   if (mode === "home" || mode === "advanceRecommendations") {
-    recommendationHeading = headings.find(h => /推荐给你|推薦給你|为你推荐|為你推薦|recommended for you|あなたへのおすすめ/i.test(compact(h.textContent)));
+    recommendationHeading = headings.find(h => visible(h) &&
+      /推荐给你|推薦給你|为你推荐|為你推薦|recommended for you|あなたへのおすすめ/i.test(compact(h.textContent)));
     if (recommendationHeading) {
       // Keep the next heading, even when it is a loading placeholder. Other sections have identically named buttons.
       const level = h => Number(h.getAttribute("aria-level") || h.tagName.slice(1)) || 2;
-      const end = headings.find(h => follows(h, recommendationHeading) && level(h) <= level(recommendationHeading) &&
+      const end = headings.find(h => visible(h) && follows(h, recommendationHeading) && level(h) <= level(recommendationHeading) &&
         !h.closest("article,.thumbnail,[data-video-id]"));
       inRecommendations = el => follows(el, recommendationHeading) && (!end || follows(end, el));
       const moreLabel = /^(?:[载載]入更多|加[载載]更多|显示更多|顯示更多|load more|show more|もっと見る)$/i;
@@ -348,7 +349,10 @@
   const empty = !items.size && (isSearch || taxonomy.test(location.pathname)) &&
     /没有.{0,10}(?:结果|影片)|沒有.{0,10}(?:結果|影片)|未找到|找不到|无搜索结果|no (?:videos?|results?)|0 (?:results|videos)/i.test(main.innerText);
   if (recommendationHeading && !items.size) recommendationHeading.scrollIntoView({block: "start"});
-  const home = mode === "home" ? {found: !!recommendationHeading, more: !!moreControl, busy: recommendationBusy} : undefined;
+  const noRecommendations = recommendationHeading && !items.size &&
+    [...root.querySelectorAll("p,span,div")].some(el => !el.childElementCount && inRecommendations(el) && visible(el) &&
+      /^(?:暂无推荐(?:影片)?|暫無推薦(?:影片)?|没有推荐影片|沒有推薦影片|no recommendations)[。.!！]?$/i.test(compact(el.textContent)));
+  const home = mode === "home" ? {found: !!recommendationHeading, more: !!moreControl, busy: recommendationBusy, empty: !!noRecommendations} : undefined;
   return JSON.stringify({films: [...items.values()], home, feeds: [...feeds.values()], empty, next: nextPage(),
     searchAction: hasSearch ? action.href : null, searchField: hasSearch ? input.name : null});
 })
