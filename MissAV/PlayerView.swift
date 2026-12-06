@@ -189,15 +189,10 @@ struct PlaybackVerification: ViewModifier {
                         .safeAreaInset(edge: .bottom) {
                             if session.siteRecovery == .webPlayback {
                                 VStack(alignment: .leading, spacing: 6) {
-                                    if let target = session.webResumeTime {
-                                        Text("网页支持跳转后将定位到 \(PlayerPreferences.clock(target))。如未起播，请点网页内的播放键。")
-                                            .font(.footnote)
-                                    }
-                                    if let message = session.handoffMessage {
-                                        Text(message).font(.footnote).lineLimit(5).textSelection(.enabled)
-                                    } else if session.webPlaylistReport == nil {
-                                        Text("影片开始播放后，可点右上角切回原生播放器。").font(.footnote)
-                                    }
+                                    Text(session.handoffMessage ?? "影片开始播放后，可点右上角切回原生播放器。")
+                                        .font(.footnote)
+                                        .lineLimit(5)
+                                        .textSelection(.enabled)
                                     if let report = session.webPlaylistReport {
                                         Text(report).font(.caption).foregroundStyle(.secondary)
                                             .lineLimit(4)

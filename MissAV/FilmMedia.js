@@ -45,7 +45,7 @@
     return null;
   }
 
-  window.missavFilm = { inspect(records, stage, site, resumeTime) {
+  window.missavFilm = { inspect(records, stage, site) {
     const access = window.missavSiteAccess(site);
     if (access === "gate") return {kind: "gate"};
 
@@ -55,7 +55,7 @@
     const videos = [...scope.querySelectorAll(videoSelector)].filter(v => !v.closest(unwanted));
     const handoff = stage === "handoff";
     const widgetVideos = videos.filter(v => v.closest(widget));
-    const playing = (handoff || stage === "resumeWeb") && (widgetVideos.length ? widgetVideos : videos)
+    const playing = handoff && (widgetVideos.length ? widgetVideos : videos)
       .find(v => !v.paused && !v.ended && v.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA);
     const main = (hanimePage && videos.find(v => v.id === "player")) ||
       playing || widgetVideos[0] || videos.sort((a, b) => area(b) - area(a))[0];
@@ -73,23 +73,13 @@
       if (stage !== "checkAccess" && (hanimePage || (!document.querySelector(widget) && window === window.top && !records.some(r => r.body)))) return {kind: "missing"};
     }
     if (stage === "diagnostics") return {kind: "diagnostics"};
-    if (stage === "checkAccess" || stage === "resumeWeb") {
+    if (stage === "checkAccess") {
       if (main && mutedForPreparation.has(main)) {
         main.muted = mutedForPreparation.get(main);
         mutedForPreparation.delete(main);
         prepared.delete(main);
       }
-      if (stage === "checkAccess") return {kind: main ? "player" : access === "content" ? "sitePage" : "missing"};
-      if (!main || main.readyState < HTMLMediaElement.HAVE_METADATA ||
-          !Number.isFinite(resumeTime) || resumeTime < 0) return {kind: "waiting"};
-      const ranges = main.seekable;
-      for (let i = 0; i < ranges.length; i++) {
-        if (resumeTime >= ranges.start(i) && resumeTime <= ranges.end(i)) {
-          main.currentTime = resumeTime;
-          return {kind: "seekRequested"};
-        }
-      }
-      return {kind: "waiting"};
+      return {kind: main ? "player" : access === "content" ? "sitePage" : "missing"};
     }
     if (main?.mediaKeys || main?.webkitKeys) return {kind: "protected"};
     if (handoff && main && (main.error || !main.played.length)) {
@@ -97,6 +87,7 @@
       const response = activeURL && performance.getEntriesByName(activeURL, "resource").at(-1);
       if (response?.responseStatus >= 400) return {kind: "webHTTPError", status: response.responseStatus};
     }
+    if (handoff && main?.error) return {kind: "webError", code: main.error.code};
     if (handoff && !main) return {kind: "waitingForPlay"};
     const waiting = handoff && (!main.played.length || main.readyState < HTMLMediaElement.HAVE_CURRENT_DATA)
       ? (!main.paused || main.networkState === HTMLMediaElement.NETWORK_LOADING ? "buffering" : "waitingForPlay") : "";
@@ -118,12 +109,7 @@
       }
     }
     const manifest = pickManifest(candidates, direct, !!main);
-    if (rejected.has(direct) || (main && !direct && !candidates.length && rejected.size)) {
-      const statuses = new Set(records.filter(r => r.rejected && (!direct || r.url === direct)).map(r => r.status));
-      const status = statuses.size === 1 ? [...statuses][0] : 0;
-      return {kind: "unavailablePlaylist", status};
-    }
-    if (handoff && main?.error) return {kind: "webError", code: main.error.code};
+    if (rejected.has(direct) || (main && !direct && !candidates.length && rejected.size)) return {kind: "unavailablePlaylist"};
     if (waiting && !direct) return {kind: waiting};
     const chosen = direct && direct !== manifest?.requested && direct !== manifest?.url ? null : manifest;
     if (chosen?.protected) return {kind: "protected"};
@@ -156,7 +142,7 @@
         if (u && /\.(?:m3u8|m4s|mp4|ts|aac|vtt)$/i.test(new URL(u).pathname)) origins.add(new URL(u).origin);
       }
       return {kind: "media", url, page: location.href, userAgent: navigator.userAgent,
-        waiting, paused: handoff && !waiting ? main.paused : null,
+        waiting,
         elapsed: handoff && Number.isFinite(main.currentTime) ? main.currentTime : 0,
         policy: document.querySelector('meta[name="referrer"]')?.content || "strict-origin-when-cross-origin",
         cors: !!chosen || (main && main.crossOrigin !== null), origins: [...origins], playlists: [...playlists]};
