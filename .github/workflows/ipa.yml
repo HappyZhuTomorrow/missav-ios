@@ -1,68 +1,15 @@
-name: Build IPA
-
-on:
-  workflow_dispatch:
-  push:
-    branches: [main]
-
+name: Measure portrait layout
+on: workflow_dispatch
 permissions:
-  contents: write
-
-concurrency:
-  group: missav-ipa-version
-  cancel-in-progress: false
-
+  contents: read
 jobs:
-  ios:
+  native-layout:
     runs-on: macos-26
-    timeout-minutes: 35
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Select next IPA version
-        run: |
-          ruby -ryaml <<'RUBY' >> "$GITHUB_ENV"
-          settings = YAML.load_file("project.yml").fetch("settings").fetch("base")
-          major, minor, floor = settings.fetch("MARKETING_VERSION").split(".").map { |n| Integer(n) }
-          prefix = "v#{major}.#{minor}."
-          tags = IO.popen(["git", "tag", "--list", "#{prefix}*"], &:read)
-          abort "Cannot read release tags" unless $?.success?
-          patches = tags.lines.map { |tag| tag.strip[/\A#{Regexp.escape(prefix)}(\d+)\z/, 1] }.compact.map(&:to_i)
-          patch = [floor, (patches.max || -1) + 1].max
-          puts "IPA_VERSION=#{major}.#{minor}.#{patch}"
-          puts "IPA_BUILD=#{Integer(settings.fetch("CURRENT_PROJECT_VERSION")) + patch - floor}"
-          RUBY
-      - name: Generate Xcode project
-        run: |
-          set -eu
-          xcodebuild -version
-          command -v xcodegen >/dev/null || brew install xcodegen
-          xcodegen generate
-      - name: Build iPhone and iPad release
+      - name: Measure actual SwiftUI layout on macOS
         run: |
           set -euo pipefail
-          xcodebuild -quiet -project MissAV.xcodeproj -scheme MissAV -configuration Release \
-            -destination 'generic/platform=iOS' -derivedDataPath build/device \
-            MARKETING_VERSION="$IPA_VERSION" CURRENT_PROJECT_VERSION="$IPA_BUILD" CODE_SIGNING_ALLOWED=NO build
-          mkdir -p build/package/Payload dist
-          ditto build/device/Build/Products/Release-iphoneos/MissAV.app build/package/Payload/MissAV.app
-          plist=build/package/Payload/MissAV.app/Info.plist
-          version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$plist")
-          test "$version" = "$IPA_VERSION"
-          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$plist")" = "$IPA_BUILD"
-          test "$(/usr/libexec/PlistBuddy -c 'Print DTPlatformName' "$plist")" = iphoneos
-          lipo build/package/Payload/MissAV.app/MissAV -verify_arch arm64
-          (cd build/package && /usr/bin/zip -qry "../../dist/MissAV-$version.ipa" Payload)
-          unzip -tq "dist/MissAV-$version.ipa"
-      - name: Record the packaged version
-        run: |
-          set -eu
-          git tag "v$IPA_VERSION" "$GITHUB_SHA"
-          git push origin "refs/tags/v$IPA_VERSION"
-          echo "MissAV $IPA_VERSION (build $IPA_BUILD)" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: MissAV-device-IPA
-          path: dist/*.ipa
-          if-no-files-found: error
+          xcrun swiftc -parse-as-library Tests/PortraitLayoutProbe.swift -o "$RUNNER_TEMP/portrait-probe"
+          "$RUNNER_TEMP/portrait-probe"
