@@ -53,8 +53,12 @@
     const scope = hanimePage ? document.querySelector("#player-div-wrapper") || document : document;
     const videoSelector = hanimePage && scope === document ? "video#player, #player video" : "video";
     const videos = [...scope.querySelectorAll(videoSelector)].filter(v => !v.closest(unwanted));
+    const handoff = stage === "handoff";
+    const widgetVideos = videos.filter(v => v.closest(widget));
+    const playing = handoff && (widgetVideos.length ? widgetVideos : videos)
+      .find(v => !v.paused && !v.ended && v.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA);
     const main = (hanimePage && videos.find(v => v.id === "player")) ||
-      videos.find(v => v.closest(widget)) || videos.sort((a, b) => area(b) - area(a))[0];
+      playing || widgetVideos[0] || videos.sort((a, b) => area(b) - area(a))[0];
     if (!main) {
       const frame = [...scope.querySelectorAll("iframe")].filter(f => !f.closest(unwanted) &&
         (f.closest(widget) || (f.hasAttribute("allowfullscreen") && (!hanimePage || scope !== document))))
@@ -76,8 +80,20 @@
       return {kind: main ? "player" : access === "content" ? "sitePage" : "missing"};
     }
     if (main?.mediaKeys || main?.webkitKeys) return {kind: "protected"};
-    const direct = main && [main.currentSrc, ...[...main.querySelectorAll("source[src]")].filter(s =>
-      !s.type || main.canPlayType(s.type)).map(s => s.src), main.src].map(mediaURL).find(Boolean);
+    if (handoff && main && (main.error || !main.played.length)) {
+      const activeURL = mediaURL(main.currentSrc || main.src);
+      const response = activeURL && performance.getEntriesByName(activeURL, "resource").at(-1);
+      if (response?.responseStatus >= 400) return {kind: "webHTTPError", status: response.responseStatus};
+    }
+    if (handoff && main?.error) return {kind: "webError", code: main.error.code};
+    if (handoff && !main) return {kind: "waitingForPlay"};
+    const waiting = handoff && (!main.played.length || main.readyState < HTMLMediaElement.HAVE_CURRENT_DATA)
+      ? (!main.paused || main.networkState === HTMLMediaElement.NETWORK_LOADING ? "buffering" : "waitingForPlay") : "";
+    // During handoff, declarations can still name an old source after the site switched players.
+    const direct = handoff && main.currentSrc ? mediaURL(main.currentSrc) :
+      main && [main.currentSrc, ...[...main.querySelectorAll("source[src]")].filter(s =>
+        !s.type || main.canPlayType(s.type)).map(s => s.src), main.src].map(mediaURL).find(Boolean);
+    if (waiting && !direct) return {kind: waiting};
     const observed = performance.getEntriesByType("resource").filter(e =>
       ["fetch", "xmlhttprequest", "video", "other"].includes(e.initiatorType) && !(e.responseStatus >= 400));
     const requestedOrigins = new Set(observed.map(e => mediaURL(e.name)).filter(Boolean).map(u => new URL(u).origin));
@@ -122,9 +138,12 @@
         if (u && /\.(?:m3u8|m4s|mp4|ts|aac|vtt)$/i.test(new URL(u).pathname)) origins.add(new URL(u).origin);
       }
       return {kind: "media", url, page: location.href, userAgent: navigator.userAgent,
+        waiting,
+        elapsed: handoff && Number.isFinite(main.currentTime) ? main.currentTime : 0,
         policy: document.querySelector('meta[name="referrer"]')?.content || "strict-origin-when-cross-origin",
         cors: !!chosen || (main && main.crossOrigin !== null), origins: [...origins], playlists: [...playlists]};
     }
+    if (handoff) return {kind: "webOnly"};
     if (main && stage !== "passive") {
       if (!mutedForPreparation.has(main)) mutedForPreparation.set(main, main.muted);
       main.muted = true;

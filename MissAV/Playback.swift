@@ -19,6 +19,8 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
     @Published private(set) var hasPlayed = false
     enum SiteRecovery: Equatable { case verification, webPlayback }
     @Published private(set) var siteRecovery: SiteRecovery?
+    @Published private(set) var preparingHandoff = false
+    @Published private(set) var handoffMessage: String?
     @Published private(set) var episodes: [Film] = []
     private var visitedSitePage: SiteRecovery?
     private var webMediaSuspended = false
@@ -30,6 +32,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
     private var wantsPlayback = true
     private var renewals = 0
     private var refreshedAfterDenial = false
+    private var deniedMediaURL: URL?
     private var cookieSync: Task<Void, Never>?
     private var playingSince: Date?
     private var lastFailure: String?
@@ -106,6 +109,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
     }
 
     override func began() {
+        if preparingHandoff, source != nil { cancelSiteHandoff("网页已重新载入，请在当前影片页再试。") }
         guard active, source == nil, mode == .loading else { return }
         reset()
         status = renewals == 0 ? "正在读取片源" : "正在刷新片源，准备从 \(PlayerPreferences.clock(resumeTime)) 继续"
@@ -214,19 +218,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
                             self.connectRelay(source)
                             return
                         }
-                        let cookies = source.cookies.filter { cookie in
-                            let domain = cookie.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
-                            let host = source.url.host?.lowercased() ?? ""
-                            let urlPath = source.url.path.isEmpty ? "/" : source.url.path
-                            let prefix = cookie.path.hasSuffix("/") ? cookie.path : cookie.path + "/"
-                            return (host == domain || (cookie.domain.hasPrefix(".") && host.hasSuffix("." + domain))) &&
-                                (urlPath == cookie.path || urlPath.hasPrefix(prefix)) && (!cookie.isSecure || source.url.scheme == "https")
-                        }
-                        var options: [String: Any] = [
-                            AVURLAssetHTTPCookiesKey: cookies, AVURLAssetHTTPUserAgentKey: source.userAgent
-                        ]
-                        if source.playlists.contains(source.url) { options[AVURLAssetOverrideMIMETypeKey] = "application/vnd.apple.mpegurl" }
-                        self.install(AVURLAsset(url: source.url, options: options), resumeAt: self.resumeTime)
+                        self.installDirect(source, resumeAt: self.resumeTime)
                         return
                     }
                 default: break
@@ -252,6 +244,22 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
         return result.permits(url) ? result : nil
     }
 
+    private func installDirect(_ source: FilmSource, resumeAt seconds: Double) {
+        let cookies = source.cookies.filter { cookie in
+            let domain = cookie.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+            let host = source.url.host?.lowercased() ?? ""
+            let urlPath = source.url.path.isEmpty ? "/" : source.url.path
+            let prefix = cookie.path.hasSuffix("/") ? cookie.path : cookie.path + "/"
+            return (host == domain || (cookie.domain.hasPrefix(".") && host.hasSuffix("." + domain))) &&
+                (urlPath == cookie.path || urlPath.hasPrefix(prefix)) && (!cookie.isSecure || source.url.scheme == "https")
+        }
+        var options: [String: Any] = [
+            AVURLAssetHTTPCookiesKey: cookies, AVURLAssetHTTPUserAgentKey: source.userAgent
+        ]
+        if source.playlists.contains(source.url) { options[AVURLAssetOverrideMIMETypeKey] = "application/vnd.apple.mpegurl" }
+        install(AVURLAsset(url: source.url, options: options), resumeAt: seconds)
+    }
+
     private func install(_ asset: AVURLAsset, resumeAt seconds: Double) {
         removeItem()
         status = "正在缓冲"
@@ -270,6 +278,17 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
                 guard let self, self.active, self.player.currentItem === item else { return }
                 switch item.status {
                 case .readyToPlay:
+                    if self.preparingHandoff {
+                        guard self.hasCommittedDocument, self.site.isSameFilm(self.webView.url, as: self.entry) else {
+                            self.cancelSiteHandoff("网页已离开刚才的影片，请返回影片页后再试。")
+                            return
+                        }
+                        self.preparingHandoff = false
+                        self.handoffMessage = nil
+                        self.lastFailure = nil
+                        self.refreshedAfterDenial = true
+                        self.setWebMediaSuspended(true)
+                    }
                     self.siteRecovery = nil
                     self.mode = .native
                     if seconds.isFinite && seconds > 0.5 {
@@ -397,7 +416,87 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
 
     func refreshSitePlayer() {
         guard active, siteRecovery == .webPlayback else { return }
+        cancelSiteHandoff()
+        handoffMessage = nil
         load(URLRequest(url: entry, cachePolicy: .reloadIgnoringLocalCacheData))
+    }
+
+    func startSiteHandoff() {
+        guard active, siteRecovery == .webPlayback, !preparingHandoff else { return }
+        preparingHandoff = true
+        handoffMessage = "正在读取网页播放器的状态…"
+        resolving = Task { [weak self] in
+            var message = "网页还没有可用的影片播放器。"
+            for _ in 0..<12 {
+                guard let self, self.preparingHandoff, !Task.isCancelled else { return }
+                if self.hasCommittedDocument {
+                    guard self.site.isSameFilm(self.webView.url, as: self.entry) else {
+                        self.cancelSiteHandoff("当前网页已离开这部影片。请返回影片页后再试。")
+                        return
+                    }
+                    let revision = self.documentRevision
+                    let value = await self.inspect(stage: "handoff")
+                    guard !Task.isCancelled, self.preparingHandoff else { return }
+                    guard self.hasCommittedDocument, revision == self.documentRevision else { continue }
+                    var kind = value?["kind"] as? String
+                    // A newly selected direct source can be prepared even while the webpage buffers.
+                    if kind == "media", let waiting = value?["waiting"] as? String, !waiting.isEmpty,
+                       let address = value?["url"] as? String, let denied = self.deniedMediaURL,
+                       URL(string: address) == denied { kind = waiting }
+                    switch kind {
+                    case "media":
+                        if let value, let source = await self.makeSource(value), !Task.isCancelled,
+                           self.preparingHandoff, self.hasCommittedDocument, revision == self.documentRevision,
+                           self.site.isSameFilm(self.webView.url, as: self.entry) {
+                            self.source = source
+                            self.handoffMessage = "正在准备原生播放器…"
+                            let elapsed = value["elapsed"] as? Double ?? self.resumeTime
+                            self.installDirect(source, resumeAt: elapsed)
+                            return
+                        }
+                        message = "当前网页片源无法交给原生播放器，可以继续在网页中观看。"
+                    case "gate":
+                        self.cancelSiteHandoff("请先在网页内完成站点验证。")
+                        return
+                    case "protected":
+                        self.cancelSiteHandoff("这部影片使用站点的内容许可证，请在网页中观看。")
+                        return
+                    case "webHTTPError":
+                        if let code = value?["status"] as? Int {
+                            self.cancelSiteHandoff("网页播放器的媒体请求也返回了 HTTP \(code)。")
+                            return
+                        }
+                    case "webError":
+                        let reason: String
+                        switch value?["code"] as? Int {
+                        case 1: reason = "网页播放器已中止加载。"
+                        case 2: reason = "网页播放器遇到网络错误。"
+                        case 3: reason = "网页播放器无法解码这部影片。"
+                        case 4: reason = "网页播放器无法使用当前片源。"
+                        default: reason = "网页播放器报告了媒体错误。"
+                        }
+                        self.cancelSiteHandoff(reason)
+                        return
+                    case "buffering": message = "网页播放器仍在加载影片，画面开始播放后可以切换。"
+                    case "waitingForPlay": message = "请先点网页内的播放键，等影片开始播放后再切换。"
+                    case "webOnly": message = "网页已加载影片，但没有可交给原生播放器的地址。可以继续在网页中观看。"
+                    default: break
+                    }
+                }
+                do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+            }
+            self?.cancelSiteHandoff(message)
+        }
+    }
+
+    func cancelSiteHandoff(_ message: String? = nil) {
+        guard preparingHandoff else { return }
+        preparingHandoff = false
+        resolving?.cancel()
+        resolving = nil
+        removeItem()
+        source = nil
+        handoffMessage = message
     }
 
     private func retryFromSitePage() {
@@ -454,6 +553,17 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
         let log = item.errorLog()?.events.last
         let upstream = relay?.recentFailure
         let httpStatus = upstream?.httpStatus ?? log?.errorStatusCode
+        if httpStatus == 401 || httpStatus == 403 { deniedMediaURL = source.url }
+        if preparingHandoff {
+            let reason: String
+            if let httpStatus, httpStatus == 401 || httpStatus == 403 {
+                reason = "站点拒绝原生播放请求（HTTP \(httpStatus)）。"
+            } else {
+                reason = "原生播放器未能载入当前片源。"
+            }
+            cancelSiteHandoff(reason + "可以继续在网页中观看。")
+            return
+        }
         lastFailure = upstream?.reason ?? cause.map { "\($0.domain) \($0.code)" }
             ?? log.map { "\($0.errorDomain) \($0.errorStatusCode)" } ?? detail ?? lastFailure
         if httpStatus == 401 || httpStatus == 403 {
@@ -539,6 +649,8 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
 
     private func reset() {
         generation += 1
+        preparingHandoff = false
+        handoffMessage = nil
         cookieSync?.cancel()
         resolving?.cancel()
         resolving = nil
@@ -559,6 +671,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
     }
 
     func verificationSheetClosed() {
+        cancelSiteHandoff()
         if siteRecovery != nil { setWebMediaSuspended(true) }
         if stopAfterVerification { stop() }
     }
@@ -568,6 +681,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
         stopAfterVerification = afterVerification
         guard !afterVerification, active else { return }
         active = false
+        deniedMediaURL = nil
         visitedSitePage = nil
         siteRecovery = nil
         webView.configuration.websiteDataStore.httpCookieStore.remove(self)

@@ -186,20 +186,39 @@ struct PlaybackVerification: ViewModifier {
             .sheet(isPresented: $presented, onDismiss: session.verificationSheetClosed) {
                 NavigationStack {
                     SiteView(webView: session.webView)
+                        .safeAreaInset(edge: .bottom) {
+                            if session.siteRecovery == .webPlayback {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text(session.handoffMessage ?? "影片开始播放后，可点右上角切回原生播放器。")
+                                        .font(.footnote)
+                                    Link("用浏览器打开影片", destination: session.entry)
+                                        .font(.subheadline)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal).padding(.vertical, 8)
+                                .background(.regularMaterial)
+                            }
+                        }
                         .navigationTitle(session.siteRecovery == .webPlayback ? "网页播放" : "站点验证")
                         .navigationBarTitleDisplayMode(.inline)
                         .toolbar {
-                            ToolbarItem(placement: .cancellationAction) { Button("关闭") { presented = false } }
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("关闭") { session.cancelSiteHandoff(); presented = false }
+                            }
                             ToolbarItemGroup(placement: .confirmationAction) {
                                 if session.siteRecovery == .webPlayback {
                                     Button("刷新网页", systemImage: "arrow.clockwise", action: session.refreshSitePlayer)
                                         .labelStyle(.iconOnly)
+                                    Button("切回原生", action: session.startSiteHandoff)
+                                        .disabled(session.preparingHandoff)
+                                } else {
+                                    Button("重试原生播放") { presented = false; session.reloadFilm() }
                                 }
-                                Button("重试原生播放") { presented = false; session.reloadFilm() }
                             }
                         }
                 }
                 .task { if await session.presentSitePage() { presented = false } }
+                .onDisappear { session.cancelSiteHandoff() }
             }
     }
 }
