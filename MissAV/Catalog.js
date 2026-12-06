@@ -1,9 +1,7 @@
 (mode => {
   const detailPage = mode === "detail";
   const visible = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
-  const gates = document.querySelectorAll('dialog[open], [role="dialog"], .fixed.inset-0, #challenge-running');
-  if (document.querySelector("#challenge-stage, #challenge-running, #challenge-form") ||
-      [...gates].some(el => visible(el) && /18|age|年龄|年齡|verify|验证|驗證/i.test(el.textContent)))
+  if (window.missavSiteAccess("missav") === "gate")
     return JSON.stringify({films: [], gate: true});
 
   function url(value) {

@@ -2,10 +2,6 @@
   const result = {films: []};
   const serialize = () => JSON.stringify(result);
   const text = value => (value || "").replace(/\s+/g, " ").trim();
-  const gate = document.querySelector("#challenge-stage, #challenge-running, #challenge-form") ||
-    /^(just a moment|请稍候|請稍候)/i.test(document.title) ||
-    [...document.querySelectorAll('dialog[open], [role="dialog"], .modal.show, .modal.in')].some(el =>
-      el.getClientRects().length && /18\s*(?:歲|岁|\+)|age verification|年龄验证|年齡驗證/i.test(el.textContent));
 
   // Resolve sibling routes against the document, including on the local fixture server.
   const watch = new URL("watch", location.href);
@@ -74,7 +70,7 @@
     send();
     return;
   }
-  if (gate) return JSON.stringify({films: [], gate: true});
+  if (window.missavSiteAccess("hanime1") === "gate") return JSON.stringify({films: [], gate: true});
 
   function filmsIn(roots, group, currentID = null) {
     const films = new Map();

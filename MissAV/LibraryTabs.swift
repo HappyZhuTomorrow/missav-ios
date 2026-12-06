@@ -292,15 +292,7 @@ struct CatalogVerification: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onChange(of: catalog.requiresVerification, initial: true) { _, required in
-                if required { presented = true }
-            }
-            .onChange(of: catalog.state) { _, state in
-                if state == .ready && catalog.continuation == .idle { presented = false }
-                if case .error = state { presented = false }
-            }
-            .onChange(of: catalog.continuation) { _, next in
-                if next == .idle && catalog.state == .ready { presented = false }
-                if case .failed = next { presented = false }
+                presented = required
             }
             .sheet(isPresented: $presented) {
                 NavigationStack {
@@ -308,6 +300,8 @@ struct CatalogVerification: ViewModifier {
                         .navigationTitle("站点验证").navigationBarTitleDisplayMode(.inline)
                         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { presented = false } } }
                 }
+                .onAppear { catalog.activate(.verification) }
+                .onDisappear { catalog.deactivate(.verification) }
             }
     }
 }

@@ -55,11 +55,8 @@
   }
 
   window.missavFilm = { inspect(records, stage, site) {
-    if (document.querySelector("#challenge-running, #challenge-stage, #challenge-form") ||
-        /^(just a moment|请稍候|請稍候)/i.test(document.title) ||
-        [...document.querySelectorAll('dialog[open], [role="dialog"][aria-modal="true"], .fixed.inset-0, .modal.show, .modal.in')]
-          .some(el => el.getClientRects().length && /\b18\b|age verification|验证|驗證|年齢|年龄|年齡/i.test(el.textContent)))
-      return {kind: "gate"};
+    const access = window.missavSiteAccess(site);
+    if (access === "gate") return {kind: "gate"};
 
     const hanimePage = site === "hanime1" && window === window.top;
     const scope = hanimePage ? document.querySelector("#player-div-wrapper") || document : document;
@@ -77,9 +74,9 @@
         frame.contentWindow.postMessage(prefix + slot, "*");
         return {kind: "frame", slot};
       }
-      if (hanimePage || (!document.querySelector(widget) && window === window.top && !records.some(r => r.body))) return {kind: "missing"};
+      if (stage !== "checkAccess" && (hanimePage || (!document.querySelector(widget) && window === window.top && !records.some(r => r.body)))) return {kind: "missing"};
     }
-    if (stage === "checkAccess") return {kind: main ? "player" : "missing"};
+    if (stage === "checkAccess") return {kind: main ? "player" : access === "content" ? "sitePage" : "missing"};
     if (main?.mediaKeys || main?.webkitKeys) return {kind: "protected"};
     const direct = main && [main.currentSrc, ...[...main.querySelectorAll("source[src]")].filter(s =>
       !s.type || main.canPlayType(s.type)).map(s => s.src), main.src].map(mediaURL).find(Boolean);

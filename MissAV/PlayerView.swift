@@ -48,37 +48,39 @@ private struct EpisodePlayer: View {
                     VStack(spacing: 6) {
                         header
                         HStack(spacing: 12) {
-                            screen.clipShape(.rect(cornerRadius: 13))
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            ScrollView {
-                                VStack(alignment: .leading, spacing: 12) {
-                                    episodePicker
-                                    controls
-                                }
+                            VStack(alignment: .leading, spacing: 6) {
+                                screen.clipShape(.rect(cornerRadius: 13))
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                episodePicker
                             }
+                            ScrollView {
+                                controls
+                            }
+                            .defaultScrollAnchor(.bottom, for: .alignment)
                             .frame(width: max(280, geo.size.width * 0.45))
                         }.padding(.horizontal, 10).padding(.bottom, 6)
                     }
                 } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 0) {
-                            header
-                            screen.frame(height: min(geo.size.width * 9 / 16, geo.size.height * 0.46))
-                                .clipShape(.rect(cornerRadius: 14))
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text(film.code).font(.caption.monospaced().bold()).foregroundStyle(rose)
-                                Text(film.title).font(.headline).lineLimit(2)
+                    VStack(spacing: 0) {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 0) {
+                                header
+                                screen.frame(height: min(geo.size.width * 9 / 16, geo.size.height * 0.46))
+                                    .clipShape(.rect(cornerRadius: 14))
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text(film.code).font(.caption.monospaced().bold()).foregroundStyle(rose)
+                                    Text(film.title).font(.headline).lineLimit(2)
+                                }
+                                .padding(.horizontal, 18).padding(.top, 14)
+                                episodePicker.padding(.horizontal, 18)
                             }
-                            .padding(.horizontal, 18).padding(.top, 14)
-                            episodePicker.padding(.horizontal, 18)
-                            Spacer(minLength: 20)
-                            controls.padding(.horizontal, 10).padding(.bottom, 8)
                         }
-                        .frame(maxWidth: 900)
-                        .frame(minHeight: geo.size.height, alignment: .top)
-                        .frame(maxWidth: .infinity)
+                        .scrollBounceBehavior(.basedOnSize)
+                        controls.fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 10).padding(.vertical, 8)
                     }
-                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(maxWidth: 900)
+                    .frame(maxWidth: .infinity)
                 }
             }
         }
@@ -102,7 +104,7 @@ private struct EpisodePlayer: View {
         .onChange(of: session.hasPlayed) { _, played in if played { saveProgress() } }
         .onChange(of: Int(session.timeline.elapsed / 15)) { _, _ in saveProgress() }
         .onChange(of: scenePhase) { _, phase in if phase != .active { saveProgress() } }
-        .onDisappear { saveProgress(); if !immersive { session.stop() } }
+        .onDisappear { saveProgress(); if !immersive { session.stop(afterVerification: confirmingSite) } }
     }
 
     private var episodePicker: some View {
@@ -172,10 +174,10 @@ struct PlaybackVerification: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .onChange(of: session.mode, initial: true) { _, mode in
-                if case .error = mode, session.needsSiteConfirmation { presented = true }
+            .onChange(of: session.needsSiteConfirmation, initial: true) { _, required in
+                presented = required
             }
-            .sheet(isPresented: $presented) {
+            .sheet(isPresented: $presented, onDismiss: session.verificationSheetClosed) {
                 NavigationStack {
                     SiteView(webView: session.webView)
                         .navigationTitle("站点验证").navigationBarTitleDisplayMode(.inline)

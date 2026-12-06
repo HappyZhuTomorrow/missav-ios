@@ -7,7 +7,8 @@ from urllib.parse import parse_qs, urlsplit
 
 
 def verification_page(body):
-    dialog = '<dialog open>年齡驗證<button onclick="this.parentElement.remove()">确认访问</button></dialog>'
+    # A completed challenge can leave its hidden markup in the same document.
+    dialog = '<dialog open id="challenge-stage">年齡驗證<button onclick="this.parentElement.close()">确认访问</button></dialog>'
     return body.replace("</html>", dialog + "</html>")
 
 

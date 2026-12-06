@@ -145,6 +145,7 @@ private struct Listing: Decodable {
 final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
     enum State: Equatable { case loading, ready, website, error(String) }
     enum Continuation: Equatable { case idle, loading, verify, failed(String) }
+    enum Surface: Hashable { case page, verification }
     enum Cursor: Hashable { case link(URL), recommendations }
     @Published private(set) var state: State = .loading
     @Published private(set) var films: [Film] = []
@@ -176,6 +177,7 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
     private var awaitingHomeBatch = true
     private var clickedMore = false
     private var active = false
+    private var visibleSurfaces: Set<Surface> = []
     private lazy var extractor = Bundle.main.url(forResource: site == .hanime1 ? "HanimeCatalog" : "Catalog", withExtension: "js")
         .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
 
@@ -299,7 +301,8 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
         load(URLRequest(url: listStartURL ?? entry, cachePolicy: cachePolicy))
     }
 
-    func activate() {
+    func activate(_ surface: Surface = .page) {
+        visibleSurfaces.insert(surface)
         guard !active else { return }
         active = true
         if let pageUpdateHandler {
@@ -319,7 +322,7 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
             }
         }
         if needsRecovery { scheduleRetry(); return }
-        let canRead = !webView.isLoading || ((page == .home || page == .detail) && hasCommittedDocument)
+        let canRead = !webView.isLoading || ((requiresVerification || page == .home || page == .detail) && hasCommittedDocument)
         if pendingPage != nil {
             if canRead { readPage() }
         } else if webView.url == nil && !webView.isLoading && state != .ready { open() }
@@ -327,7 +330,9 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
                             page == .detail) { readPage() }
     }
 
-    func deactivate() {
+    func deactivate(_ surface: Surface = .page) {
+        visibleSurfaces.remove(surface)
+        guard visibleSurfaces.isEmpty, active else { return }
         active = false
         if let pageUpdateHandler {
             webView.configuration.userContentController.removeScriptMessageHandler(forName: pageUpdateHandler, contentWorld: .defaultClient)
@@ -362,7 +367,7 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
         retryTask?.cancel()
         retryTask = nil
         needsRecovery = false
-        if pendingPage == nil {
+        if pendingPage == nil && !requiresVerification {
             state = .loading
             awaitingHomeBatch = true
             if page == .home { filmKeys.removeAll(); cursor = nil }
@@ -438,7 +443,7 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
     }
 
     override func committed() {
-        if active, mainDocumentDenied || page == .home || page == .detail { readPage() }
+        if active, requiresVerification || mainDocumentDenied || page == .home || page == .detail { readPage() }
     }
 
     override func loaded() {
@@ -484,7 +489,7 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
             if pendingPage != nil { continuation = .verify }
             else { state = .website }
         }
-        if state == .ready, let current = webView.url, completedPages.contains(current) {
+        if !requiresVerification, state == .ready, let current = webView.url, completedPages.contains(current) {
             if pendingPage != nil {
                 pendingPage = nil
                 cursor = nil
@@ -500,6 +505,25 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
             var emptyResultPolls = 0
             while !Task.isCancelled {
                 guard let self else { return }
+                if self.requiresVerification {
+                    let access = await self.siteAccessState()
+                    guard !Task.isCancelled else { return }
+                    let target = self.verificationReturnURL
+                    let atTarget = self.matchesCatalogPage(self.webView.url, target)
+                    if access == "content" {
+                        self.documentAccessRestored()
+                        if self.pendingPage != nil { self.continuation = .loading }
+                        else { self.state = .loading }
+                        attempt = 0
+                        if !atTarget {
+                            self.load(URLRequest(url: target))
+                            return
+                        }
+                    } else if access == nil || access == "gate" || !atTarget {
+                        try? await Task.sleep(for: .milliseconds(400))
+                        continue
+                    }
+                }
                 if let raw = try? await self.evaluate("(\(extractor))('\(self.page.rawValue)')") as? String,
                    let listing = try? JSONDecoder().decode(Listing.self, from: Data(raw.utf8)), !Task.isCancelled {
                     let films = listing.films.filter { self.site.filmID(for: $0.url) != nil }
@@ -618,6 +642,20 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
                 try? await Task.sleep(for: .seconds(attempt >= 4 ? 2 : 0.4))
             }
         }
+    }
+
+    private var verificationReturnURL: URL {
+        if case .link(let url) = pendingPage { return url }
+        return listStartURL ?? entry
+    }
+
+    private func matchesCatalogPage(_ url: URL?, _ target: URL) -> Bool {
+        guard let url, site.allows(url) else { return false }
+        if page == .detail { return site.isSameFilm(url, as: target) }
+        guard url.pathComponents == target.pathComponents else { return false }
+        let expected = URLComponents(url: target, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let actual = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        return expected.allSatisfy(actual.contains)
     }
 
     private func receive(_ listing: Listing, films incomingFilms: [Film], entries incomingEntries: [CatalogLink]) {

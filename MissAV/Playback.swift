@@ -20,7 +20,6 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
     @Published private(set) var needsSiteConfirmation = false
     @Published private(set) var episodes: [Film] = []
     private var blockedDocument = false
-    private var documentRevision = 0
     let player = AVPlayer()
     private var timeObserver: Any?
     private var pendingSeek: Double?
@@ -34,6 +33,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
     private var lastFailure: String?
 
     private var active = false
+    private var stopAfterVerification = false
     private var generation = 0
     private var frames = [String: WKFrameInfo]()
     private var resolving: Task<Void, Never>?
@@ -70,6 +70,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
     }
 
     func start(at seconds: Double, rate: Double, volume: Double) {
+        stopAfterVerification = false
         guard !active else { return }
         active = true
         webView.configuration.websiteDataStore.httpCookieStore.add(self)
@@ -132,7 +133,6 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
     }
 
     override func committed() {
-        documentRevision += 1
         loaded()
     }
 
@@ -152,15 +152,22 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
         let revision = documentRevision
         var sawGate = blockedDocument
         while active && needsSiteConfirmation && !Task.isCancelled {
-            if !webView.isLoading, hasCommittedDocument {
+            if hasCommittedDocument {
+                let inspectedRevision = documentRevision
                 let state = await inspect(stage: "checkAccess")?["kind"] as? String
                 guard !Task.isCancelled, active else { return false }
                 if state == "gate" { sawGate = true }
-                if state == "player", site.isSameFilm(webView.url, as: entry), sawGate || revision != documentRevision {
+                if state == "player" || state == "sitePage", sawGate || revision != documentRevision,
+                   hasCommittedDocument, inspectedRevision == documentRevision, let url = webView.url, site.allows(url) {
+                    documentAccessRestored()
                     needsSiteConfirmation = false
                     blockedDocument = false
-                    mode = .loading
-                    resolveFilm()
+                    if site.isSameFilm(url, as: entry) {
+                        mode = .loading
+                        resolveFilm()
+                    } else {
+                        reloadSource()
+                    }
                     return true
                 }
             }
@@ -522,7 +529,14 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
         mode = .error(position + message + detail)
     }
 
-    func stop() {
+    func verificationSheetClosed() {
+        if stopAfterVerification { stop() }
+    }
+
+    func stop(afterVerification: Bool = false) {
+        // A full-height verification sheet can temporarily hide its presenting view.
+        stopAfterVerification = afterVerification
+        guard !afterVerification, active else { return }
         active = false
         webView.configuration.websiteDataStore.httpCookieStore.remove(self)
         if let timeObserver {

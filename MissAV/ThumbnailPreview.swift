@@ -151,6 +151,6 @@ private struct FilmExcerpt: View {
             session.player.seek(to: .zero)
             session.player.play()
         }
-        .onDisappear { session.stop() }
+        .onDisappear { session.stop(afterVerification: confirmingSite) }
     }
 }

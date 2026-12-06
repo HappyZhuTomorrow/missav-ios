@@ -13,6 +13,7 @@ class WebSession: NSObject, WKNavigationDelegate {
     let entry: URL
     let site: Site
     private(set) var hasCommittedDocument = false
+    private(set) var documentRevision = 0
     private(set) var mainDocumentDenied = false
     private var navigation: WKNavigation?
     private let superseded = NSHashTable<WKNavigation>.weakObjects()
@@ -22,6 +23,11 @@ class WebSession: NSObject, WKNavigationDelegate {
         site = Site.matching(entry) ?? .missav
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
+        if let url = Bundle.main.url(forResource: "SiteAccess", withExtension: "js"),
+           let script = try? String(contentsOf: url, encoding: .utf8) {
+            configuration.userContentController.addUserScript(WKUserScript(source: script,
+                injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .defaultClient))
+        }
         configuration.allowsInlineMediaPlayback = true
         configuration.allowsPictureInPictureMediaPlayback = true
         if autoplay { configuration.mediaTypesRequiringUserActionForPlayback = [] }
@@ -55,6 +61,7 @@ class WebSession: NSObject, WKNavigationDelegate {
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         guard let navigation, navigation === self.navigation else { return }
         hasCommittedDocument = true
+        documentRevision += 1
         committed()
     }
 
@@ -110,4 +117,14 @@ class WebSession: NSObject, WKNavigationDelegate {
     func evaluate(_ script: String) async throws -> Any? {
         try await webView.evaluateJavaScript(script, in: nil, contentWorld: .defaultClient)
     }
+
+    func siteAccessState() async -> String? {
+        guard hasCommittedDocument, let url = webView.url, site.allows(url) else { return nil }
+        let revision = documentRevision
+        let state = try? await evaluate("window.missavSiteAccess('\(site.rawValue)')") as? String
+        guard hasCommittedDocument, revision == documentRevision, webView.url == url else { return nil }
+        return state
+    }
+
+    func documentAccessRestored() { mainDocumentDenied = false }
 }
