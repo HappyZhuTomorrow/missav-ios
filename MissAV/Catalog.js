@@ -122,35 +122,72 @@
     }
   }
   const taxonomy = /\/(actress(?:es)?|actors?|performers?|genres?|tags?|categor(?:y|ies))\/[^/]+\/?$/i;
-  const relatedMarker = '[id*="related" i], [class~="related"], [class*="related-video" i], [data-section="related"], [aria-labelledby*="related" i], [id*="recommend" i], [data-section*="recommend" i], [x-data^="related" i], [x-data^="recommend" i]';
-  const relates = /相[关關]推[荐薦]|(?:相[关關]|相似|類似|类似|推[荐薦]|関連|おすすめ).{0,8}(?:影片|视频|視頻|内容|內容|作品|動画)|猜你喜[欢歡]|(?:你|您)可能.{0,4}喜[欢歡]|看[过過].{0,12}也(?:看|喜)|related|similar (?:videos|movies)|recommendations|you (?:may|might) also like|おすすめ動画|관련\s*영상/i;
-  const controls = '[role=tab], button, a[href^="#"]';
-  const headingOrControl = 'h2,h3,h4,[role=heading],' + controls;
-  const relatedHeadings = detailPage ? [...document.querySelectorAll(headingOrControl + ',strong,span,div,p')].filter(h => {
-    if (h.closest('header,footer,.thumbnail,article a[href]') ||
-        h.parentElement?.closest(headingOrControl + ',a[href]') ||
-        (h.childElementCount && !h.matches(headingOrControl))) return false;
-    const label = compact(h.textContent);
-    return label.length < 65 && (relates.test(label) || /^(?:推[荐薦]|为你推荐|為你推薦|猜你喜欢|猜你喜歡)$/.test(label));
+  const chrome = 'header,nav,footer,[role=navigation],[role=banner],[role=contentinfo],[role=menu],[role=dialog],template';
+  const filmHeading = detailPage && [...root.querySelectorAll("h1")].find(h => !h.closest(chrome) && visible(h));
+  const inFilm = el => !el.closest(chrome) && (!filmHeading || follows(el, filmHeading));
+  const relatedLabels = /^(?:相[关關](?:推[荐薦]|影片|[视視][频頻]|作品)|(?:更多)?(?:相似|[类類]似|推[荐薦])(?:的)?(?:影片|[视視][频頻]|作品)|推[荐薦](?:給你|给你)?|[为為]你推[荐薦]|猜你喜[欢歡]|[你您]可能.{0,5}喜[欢歡](?:的影片)?|看[过過了].{0,20}也(?:看|喜).{0,12}|(?:related|similar|recommended)\s+(?:videos?|movies?)|recommendations|you (?:may|might) (?:also )?like|関連(?:動画|作品)|おすすめ(?:動画)?|관련\s*영상)$/i;
+  const controls = 'button,[role=tab],a[href^="#"],a[href^="javascript:" i]';
+  const sectionTitles = 'h2,h3,h4,[role=heading]';
+  const relatedHeadings = detailPage ? [...root.querySelectorAll(sectionTitles + ',' + controls + ',strong,span,div,p')].filter(h => {
+    if (!inFilm(h) || h.closest('.thumbnail,[data-video-id]') ||
+        h.parentElement?.closest(sectionTitles + ',' + controls + ',a[href]')) return false;
+    return (h.matches(sectionTitles + ',' + controls) || !h.childElementCount) &&
+      relatedLabels.test(compact(h.textContent).replace(/\s*[:：]$/, ""));
   }) : [];
   const relatedControls = relatedHeadings.filter(h => h.matches(controls));
-  const panels = detailPage ? [...document.querySelectorAll(relatedMarker)] : [];
-  for (const control of relatedControls) {
-    const id = control.getAttribute("aria-controls") || control.hash?.slice(1);
-    const panel = id && document.getElementById(id);
-    if (panel) panels.push(panel);
+  const panels = new Set();
+  function addPanel(el) {
+    if (el && el !== root && inFilm(el) && !el.matches(controls) && !el.querySelector("h1")) panels.add(el);
   }
-  function isRelatedCard(el) {
-    if (panels.some(panel => panel.contains(el))) return true;
-    return relatedHeadings.some(h => {
-      if (h.matches(controls) && (h.hasAttribute("aria-controls") || h.hash)) return false;
-      if (!follows(el, h)) return false;
-      const level = Number(h.tagName.slice(1)) || 2;
-      const next = headings.find(other => follows(other, h) && (Number(other.tagName.slice(1)) || 2) <= level &&
-        !other.closest(".thumbnail, article, [data-video-id]"));
-      return !next || follows(next, el);
-    });
+  if (detailPage) {
+    const marker = /^(?:movie[-_]?|video[-_]?)?(?:related|similar|recommend(?:ed|ations?)?)(?:[-_]?(?:videos?|movies?|list|panel|section|grid))?$/i;
+    for (const el of root.querySelectorAll('[id],[data-section],[class*="related" i],[class*="recommend" i],[x-data]')) {
+      const names = [el.id, el.dataset.section, el.getAttribute("x-data")?.split("(")[0], ...el.classList];
+      if (names.some(name => name && marker.test(name))) addPanel(el);
+    }
+    for (const template of root.querySelectorAll("template[x-for]")) {
+      const collection = template.getAttribute("x-for").match(/\s+(?:in|of)\s+(?:[\w$]+\.)*([\w$]+)\s*$/)?.[1];
+      const grid = template.parentElement;
+      if (collection && marker.test(collection) && grid.querySelectorAll(":scope > template[x-for]").length === 1 &&
+          grid.matches('.grid,ul,ol,[role=list]')) addPanel(grid);
+    }
+    for (const h of relatedHeadings) {
+      if (h.id) {
+        for (const panel of root.querySelectorAll('[aria-labelledby]')) {
+          if (panel.getAttribute("aria-labelledby").split(/\s+/).includes(h.id)) addPanel(panel);
+        }
+      }
+      if (h.matches(controls)) {
+        const target = h.getAttribute("aria-controls") || h.hash?.slice(1);
+        if (target) addPanel(document.getElementById(target));
+        // Alpine tabs pair an assignment on the button with a visibility condition on the panel.
+        const action = h.getAttribute("@click") || h.getAttribute("x-on:click") || "";
+        const tab = action.trim().match(/^([\w$.]+)\s*=\s*(['"])([\w-]+)\2\s*;?$/);
+        const tabGroup = h.closest("[x-data]");
+        if (tab && tabGroup) for (const panel of tabGroup.querySelectorAll("[x-show]")) {
+          const when = panel.getAttribute("x-show").trim().match(/^([\w$.]+)\s*={2,3}\s*(['"])([\w-]+)\2$/);
+          if (when && when[1] === tab[1] && when[3] === tab[3]) addPanel(panel);
+        }
+        continue;
+      }
+      // Only the grid belonging to this heading; stop at the next independently titled block.
+      let headingBlock = h;
+      while (!headingBlock.nextElementSibling && headingBlock.parentElement !== root &&
+             headingBlock.parentElement && compact(headingBlock.parentElement.textContent) === compact(h.textContent)) {
+        headingBlock = headingBlock.parentElement;
+      }
+      for (let block = headingBlock.nextElementSibling; block; block = block.nextElementSibling) {
+        if (block.matches(chrome + ',' + sectionTitles) || block.querySelector("h1")) break;
+        const otherHeading = [...block.querySelectorAll(sectionTitles)].some(title =>
+          !title.closest('a,article,li,figure,.thumbnail,[data-video-id]') && !title.querySelector("a[href]"));
+        if (otherHeading || block.matches("section,aside") && !block.querySelector(".thumbnail,[data-video-id]")) break;
+        if (block.matches(".thumbnail,article,li,figure,[data-video-id]")) { addPanel(block); continue; }
+        if (block.querySelector('a[href] img,.thumbnail,[data-video-id]')) { addPanel(block); break; }
+        if (compact(block.textContent)) break;
+      }
+    }
   }
+  const isRelatedCard = el => !el.closest(chrome) && [...panels].some(panel => panel.contains(el));
   function previewURL(card) {
     const video = card.querySelector("video");
     const source = video?.querySelector("source");
@@ -278,7 +315,7 @@
     const tile = img.closest(".thumbnail, article, [data-video-id]");
     const page = url(link?.getAttribute("href"));
     if (!onSite(page) || pathKey(page) === pathKey(location)) continue;
-    if (detailPage && !isRelatedCard(img)) continue;
+    if (detailPage && (!isRelatedCard(img) || !visible(img))) continue;
     const slug = page.pathname.split("/").filter(Boolean).pop() || "";
     if (!tile && !/^(?=.*\d)[a-z\d]+(?:[-_][a-z\d]+)+$/i.test(slug)) continue;
     if (taxonomy.test(page.pathname) || /\/(makers|series|labels|directors|search)(\/|$)/i.test(page.pathname)) continue;
@@ -297,41 +334,65 @@
   }
   if (detailPage) {
     const actors = new Map(), tags = new Map();
-    for (const a of root.querySelectorAll("a[href]")) {
-      if (a.closest("header, nav, footer, aside, .thumbnail, [role=navigation]") || isRelatedCard(a)) continue;
-      const u = local(a), match = u && taxonomy.exec(u.pathname);
-      if (!u || u.pathname === location.pathname && u.search === location.search) continue;
-      // Some locales link to a filtered results page from a labelled metadata row.
-      const row = a.closest("dd, li, p, div");
-      const label = compact(row?.matches("dd") ? row.previousElementSibling?.textContent : row?.firstElementChild?.textContent);
-      const actor = match ? /^(?:act|perform)/i.test(match[1]) :
-        /^(?:演[员員]|女[优優]|出演者|cast|actress(?:es)?|actors?)\s*[:：]?$/i.test(label);
-      const tag = match || a.relList.contains("tag") || /^(?:标[签籤]|標籤|分[类類]|[类類][型別]|ジャンル|genres?|tags?)\s*[:：]?$/i.test(label);
-      if (!actor && !tag) continue;
-      const name = compact(a.textContent) || compact(a.title || a.querySelector("img")?.alt);
-      if (!name || name.length > 100) continue;
-      const group = actor ? actors : tags;
-      group.set(u.href, {name, url: u.href});
+    const actorLabel = /^(?:演[员員]|女[优優]|出演者|cast|performers?|actress(?:es)?|actors?)$/i;
+    const tagLabel = /^(?:[标標][签籤]|分[类類]|[类類][型別]|ジャンル|genres?|tags?|categor(?:y|ies)|labels?)$/i;
+    const actorPath = /\/(?:actress(?:es)?|actors?|performers?)\/(?!rankings?\/?$)[^/]+\/?$/i;
+    const tagPath = /\/(?:genres?|tags?|categor(?:y|ies)|labels?)\/[^/]+\/?$/i;
+    // A field owns only its adjacent values. The same collection URLs also occur in site menus.
+    function fieldLinks(label) {
+      const keyCell = label.closest("dt,th");
+      if (keyCell) {
+        const cell = keyCell.nextElementSibling;
+        return cell?.matches(keyCell.matches("dt") ? "dd" : "td") ? [...cell.querySelectorAll("a[href]")] : [];
+      }
+      const links = [];
+      function readValue(node) {
+        if (node.nodeType === Node.COMMENT_NODE) return true;
+        if (node.nodeType === Node.TEXT_NODE) return /^[\s:：,，、/]*$/.test(node.textContent);
+        if (node.matches("a[href]")) { links.push(node); return true; }
+        return node.matches("span,div,b,strong,em") && [...node.childNodes].every(readValue);
+      }
+      let value = label.firstElementChild ? label.firstChild.nextSibling : label.nextSibling;
+      while (value && readValue(value)) {
+        value = value.nextSibling;
+      }
+      return links;
+    }
+    if (filmHeading) for (const label of root.querySelectorAll("div,span,p,li,dt,th,label,strong,b")) {
+      const firstText = label.firstChild;
+      if (firstText?.nodeType !== Node.TEXT_NODE) continue;
+      const key = compact(firstText.textContent).replace(/\s*[:：]$/, "");
+      const group = actorLabel.test(key) ? actors : tagLabel.test(key) ? tags : null;
+      if (!group || !inFilm(label) || label.closest('a[href],.thumbnail,[data-video-id]') || isRelatedCard(label)) continue;
+      for (const a of fieldLinks(label)) {
+        const u = local(a);
+        if (!u || (u.pathname === location.pathname && u.search === location.search)) continue;
+        if (!(group === actors ? actorPath : tagPath).test(u.pathname) && !/\/search(?:\/|$)/i.test(u.pathname)) continue;
+        const name = compact(a.textContent || a.title || a.querySelector("img")?.alt);
+        if (!name || name.length > 100) continue;
+        u.hash = "";
+        group.set(u.href, {name, url: u.href});
+      }
     }
     const recognized = actors.size || tags.size || items.size || root.querySelector("video, #player, [data-player], .plyr") ||
       (root.querySelector("h1") && document.querySelector('meta[property="og:type"][content^="video"]'));
-    const title = filmTitle([...root.querySelectorAll("h1")].map(visibleText).concat(
-      document.querySelector('meta[property="og:title"]')?.content));
+    const title = filmTitle([visibleText(filmHeading), document.querySelector('meta[property="og:title"]')?.content]);
     if (recognized && !items.size) {
       const opened = window.__missavOpenedRelatedTabs ??= new WeakSet();
       const control = relatedControls.find(c => shown(c) && !opened.has(c) &&
+        (!c.hasAttribute("href") || c.matches('a[href^="#"]') || /^javascript:\s*(?:;|void\s*\(0\);?)?$/i.test(c.getAttribute("href"))) &&
         c.getAttribute("aria-selected") !== "true" && !c.disabled && !c.closest("form"));
       if (control) {
         opened.add(control);
         control.click();
       }
       // The mobile page can defer the recommendation grid until it approaches the viewport.
-      const target = panels.find(shown) || relatedHeadings.find(shown) ||
+      const target = [...panels].find(shown) || relatedHeadings.find(shown) ||
         (root === document.body ? root.querySelector("footer") : root.lastElementChild);
       target?.scrollIntoView({block: "start"});
     }
     return JSON.stringify({films: [...items.values()], detail: recognized ?
-      {title, actors: [...actors.values()], tags: [...tags.values()], hasRelatedSection: !!(relatedHeadings.length || panels.length)} : null});
+      {title, actors: [...actors.values()], tags: [...tags.values()], hasRelatedSection: !!(relatedHeadings.length || panels.size)} : null});
   }
   const feeds = new Map();
   for (const a of links) {
