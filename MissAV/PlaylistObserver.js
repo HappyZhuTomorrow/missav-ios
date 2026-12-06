@@ -2,7 +2,7 @@
 // already requested; retain only bounded HLS metadata for this document.
 (() => {
   const manifests = new Map();
-  const rejected = new Set();
+  const rejected = new Map();
   const limit = 16384;
   const decoder = new TextDecoder();
   let readers = 0;
@@ -17,10 +17,10 @@
   const pathHLS = url => /\.m3u8$/i.test(new URL(url).pathname);
   const otherFile = /\.(?:m4s|ts|mp4|aac|mp3|png|jpe?g|gif|webp|svg|woff2?|css|js|vtt|key)$/i;
 
-  function reject(...urls) {
+  function reject(status, ...urls) {
     for (const url of urls.filter(Boolean)) {
-      if (rejected.size >= 96 && !rejected.has(url)) rejected.delete(rejected.values().next().value);
-      rejected.add(url);
+      if (rejected.size >= 96 && !rejected.has(url)) rejected.delete(rejected.keys().next().value);
+      rejected.set(url, status || 0);
       manifests.delete(url);
     }
   }
@@ -40,7 +40,7 @@
     if (!a) return;
     a.finalURL = finalURL;
     a.status = status || a.timingStatus;
-    if (status >= 400) reject(a.url, finalURL);
+    if (status >= 400) reject(status, a.url, finalURL);
     const mime = (type || "").split(";")[0].trim().toLowerCase();
     a.mime = /^[a-z0-9.+-]{1,32}\/[a-z0-9.+-]{1,64}$/.test(mime) ? mime : "";
     a.state = status >= 400 ? "请求被拒绝或失败" : status ? "正文未判定" : "网页无法读取 HTTP 状态";
@@ -48,10 +48,14 @@
 
   function describeBody(a, text) {
     if (!a) return;
-    if (!text) { a.state = "正文为空"; reject(a.url, a.finalURL); return; }
+    if (!text) { a.state = "正文为空"; reject(a.status, a.url, a.finalURL); return; }
     if (!/^#EXTM3U(?:\r?\n|$)/.test(text)) {
       a.state = /^\s*<(?:!doctype\s+html|html\b)/i.test(text) ? "正文是 HTML" : "正文不是 HLS 清单";
-      reject(a.url, a.finalURL);
+      if (a.status >= 400 && /(?:application|text)\/xml$|\+xml$/.test(a.mime)) {
+        const code = text.match(/<Code>\s*(AccessDenied|ExpiredToken|RequestExpired|NoSuchKey|SignatureDoesNotMatch)\s*<\/Code>/)?.[1];
+        a.state = code ? "服务器返回 XML 错误 " + code : "服务器返回 XML 错误响应";
+      }
+      reject(a.status, a.url, a.finalURL);
       return;
     }
     a.media = /^#EXTINF:/m.test(text);
@@ -73,7 +77,11 @@
     const child = root && ordered.find(a => root.children.includes(a.url) || root.children.includes(a.finalURL));
     if (child) parts.push("首个已请求子清单：" + describe(child));
     else if (root) parts.push("尚未观察到已列出子清单的请求");
-    else if (!first.media && ordered.every(a => a.url === first.url)) parts.push("尚未观察到其他清单请求");
+    else if (!first.media && ordered.every(a => a.url === first.url)) {
+      const last = repeats.at(-1);
+      if (last.status === 401 || last.status === 403) parts.push("站点拒绝提供播放列表，无法从这次响应读取后续播放地址");
+      parts.push("尚未观察到其他清单请求");
+    }
     if (attempts.length === 48) parts.push("统计限于最早记录的 48 次请求");
     return parts.join("。");
   }
@@ -151,7 +159,7 @@
         const n = Math.min(value.length, buffer.length - count);
         buffer.set(value.subarray(0, n), count);
         count += n;
-        if (count >= 32 && !decoder.decode(buffer.subarray(0, 32)).startsWith("#EXTM3U")) break;
+        if (response.ok && count >= 32 && !decoder.decode(buffer.subarray(0, 32)).startsWith("#EXTM3U")) break;
       }
       const text = decoder.decode(buffer.subarray(0, count));
       if (response.ok) remember(url, requested, type, text, complete);
@@ -241,7 +249,7 @@
     } catch { /* Fetch and XHR observation are independent of resource timing. */ }
   }
   Object.defineProperty(window, "__missavObservedHLS", {value: () => [
-    ...manifests.values(), ...[...rejected].map(url => ({url, rejected: true}))
+    ...manifests.values(), ...[...rejected].map(([url, status]) => ({url, status, rejected: true}))
   ]});
   Object.defineProperty(window, "__missavPlaylistReport", {value: playlistReport});
 })();

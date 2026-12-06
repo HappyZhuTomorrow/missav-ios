@@ -22,17 +22,18 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
     @Published private(set) var preparingHandoff = false
     @Published private(set) var handoffMessage: String?
     @Published private(set) var webPlaylistReport: String?
+    @Published private(set) var webResumeTime: Double?
     @Published private(set) var episodes: [Film] = []
     private var visitedSitePage: SiteRecovery?
     private var webMediaSuspended = false
     let player = AVPlayer()
     private var timeObserver: Any?
     private var pendingSeek: Double?
+    private var unconfirmedSeek: Double?
     private var seekSequence = 0
     private var resumeTime = 0.0
     private var wantsPlayback = true
     private var renewals = 0
-    private var refreshedAfterDenial = false
     private var deniedMediaURL: URL?
     private var cookieSync: Task<Void, Never>?
     private var playingSince: Date?
@@ -123,17 +124,17 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
         }
     }
 
-    private func inspect(stage: String) async -> [String: Any]? {
+    private func inspect(stage: String, resumeAt seconds: Double = 0) async -> [String: Any]? {
         var frame: WKFrameInfo?
         for _ in 0..<4 {
             var records: [[String: Any]] = []
-            if stage != "diagnostics" {
+            if stage != "diagnostics" && stage != "resumeWeb" {
                 records = (try? await webView.evaluateJavaScript("window.__missavObservedHLS?.() || []", in: frame,
                                                                   contentWorld: .page) as? [[String: Any]]) ?? []
             }
             guard !Task.isCancelled else { return nil }
-            let value = try? await webView.callAsyncJavaScript("return window.missavFilm?.inspect(records, stage, site)",
-                arguments: ["records": records, "stage": stage, "site": site.rawValue],
+            let value = try? await webView.callAsyncJavaScript("return window.missavFilm?.inspect(records, stage, site, seconds)",
+                arguments: ["records": records, "stage": stage, "site": site.rawValue, "seconds": seconds],
                 in: frame, contentWorld: .defaultClient) as? [String: Any]
             if stage == "diagnostics", value?["kind"] as? String == "diagnostics" {
                 let report = try? await webView.evaluateJavaScript("window.__missavPlaylistReport?.() || ''", in: frame,
@@ -169,10 +170,20 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
         if recovery == .webPlayback {
             // Initialize the site's player in the foreground after the failed media load.
             // Reopening the sheet keeps any source the user selected there.
-            if firstVisit { refreshSitePlayer() }
+            if firstVisit && (webResumeTime == nil || !hasCommittedDocument || !site.isSameFilm(webView.url, as: entry)) {
+                load(URLRequest(url: entry, cachePolicy: .reloadIgnoringLocalCacheData))
+            }
             while active, siteRecovery == recovery, !Task.isCancelled {
                 let revision = documentRevision
                 if hasCommittedDocument, site.isSameFilm(webView.url, as: entry) {
+                    if let target = webResumeTime, !preparingHandoff {
+                        let result = await inspect(stage: "resumeWeb", resumeAt: target)
+                        guard !Task.isCancelled, active, siteRecovery == recovery else { return false }
+                        if hasCommittedDocument, documentRevision == revision, webResumeTime == target,
+                           result?["kind"] as? String == "seekRequested" {
+                            webResumeTime = nil
+                        }
+                    }
                     let report = await inspect(stage: "diagnostics")?["report"] as? String
                     guard !Task.isCancelled, active, siteRecovery == recovery else { return false }
                     if hasCommittedDocument, documentRevision == revision {
@@ -225,7 +236,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
                     guard !Task.isCancelled, self.generation == current else { return }
                     if let report, !report.isEmpty { self.lastFailure = report }
                     self.siteRecovery = self.excerptLength == nil ? .webPlayback : nil
-                    self.showError("网页请求的播放列表未返回可用的 HLS 内容。")
+                    self.showError(self.playlistFailureMessage(status: value?["status"] as? Int))
                     return
                 case "prime":
                     await withCheckedContinuation { (ready: CheckedContinuation<Void, Never>) in
@@ -315,11 +326,12 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
                         self.setWebMediaSuspended(true)
                         self.handoffMessage = "原生播放器已就绪，正在从网页进度开始播放…"
                     }
-                    if !self.preparingHandoff || !self.wantsPlayback { self.enterNativePlayback() }
+                    if !self.preparingHandoff { self.enterNativePlayback() }
                     if seconds.isFinite && seconds > 0.5 {
                         self.performSeek(to: seconds, restoring: true)
                     } else {
                         self.updateTimeline()
+                        if self.preparingHandoff && !self.wantsPlayback { self.enterNativePlayback() }
                     }
                     if self.wantsPlayback { self.player.play() }
                 case .failed: self.recover(item)
@@ -354,11 +366,11 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
     }
 
     private func enterNativePlayback() {
+        webResumeTime = nil
         if preparingHandoff {
             preparingHandoff = false
             handoffMessage = nil
             lastFailure = nil
-            refreshedAfterDenial = true
         }
         siteRecovery = nil
         mode = .native
@@ -384,15 +396,19 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
         let range = item.seekableTimeRanges.last?.timeRangeValue
         let lower = duration > 0 ? 0 : range?.start.seconds ?? 0
         let upper = duration > 0 ? duration : range?.end.seconds ?? 0
-        let now = pendingSeek ?? player.currentTime().seconds
+        let clock = player.currentTime().seconds
+        if pendingSeek == nil, let target = unconfirmedSeek,
+           abs(clock - target) <= 2 || usingSystemControls {
+            unconfirmedSeek = nil
+        }
+        let now = pendingSeek ?? clock
         let next = Timeline(elapsed: now.isFinite ? max(0, now) : 0,
                             start: lower.isFinite ? max(0, lower) : 0,
                             end: upper.isFinite ? max(0, upper) : 0, duration: duration)
         if timeline != next { timeline = next }
-        if pendingSeek == nil, now.isFinite, now > 0 { resumeTime = now }
+        if pendingSeek == nil, unconfirmedSeek == nil, now.isFinite, now > 0 { resumeTime = now }
         if let playingSince, Date().timeIntervalSince(playingSince) >= 30 {
             renewals = 0
-            refreshedAfterDenial = false
             lastFailure = nil
         }
     }
@@ -408,6 +424,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
         let request = seekSequence
         resumeTime = target
         pendingSeek = target
+        unconfirmedSeek = target
         updateTimeline()
         player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero,
                     toleranceAfter: .zero) { [weak self] finished in
@@ -418,9 +435,14 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
                     return
                 }
                 self.pendingSeek = nil
+                if !finished, self.player.timeControlStatus == .playing, item.status == .readyToPlay {
+                    self.unconfirmedSeek = nil
+                }
                 self.updateTimeline()
                 if self.preparingHandoff && self.player.timeControlStatus == .playing {
                     self.didStartPlaying()
+                } else if self.preparingHandoff && !self.wantsPlayback && finished {
+                    self.enterNativePlayback()
                 }
             }
         }
@@ -455,8 +477,8 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
     }
 
     func reloadFilm() {
+        webResumeTime = nil
         renewals = 0
-        refreshedAfterDenial = false
         lastFailure = nil
         retryFromSitePage()
     }
@@ -466,6 +488,12 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
         cancelSiteHandoff()
         handoffMessage = nil
         load(URLRequest(url: entry, cachePolicy: .reloadIgnoringLocalCacheData))
+    }
+
+    private func playlistFailureMessage(status: Int?) -> String {
+        guard let status, (400...599).contains(status) else { return "网页请求的播放列表未返回可用的 HLS 内容。" }
+        if status == 401 || status == 403 { return "站点拒绝提供播放列表（HTTP \(status)）。当前片源无法开始播放。" }
+        return "播放列表请求失败（HTTP \(status)）。"
     }
 
     func startSiteHandoff() {
@@ -498,6 +526,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
                             self.source = source
                             self.handoffMessage = "正在准备原生播放器…"
                             let elapsed = value["elapsed"] as? Double ?? self.resumeTime
+                            if let paused = value["paused"] as? Bool { self.wantsPlayback = !paused }
                             self.installDirect(source, resumeAt: elapsed)
                             return
                         }
@@ -510,7 +539,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
                         return
                     case "webHTTPError":
                         if let code = value?["status"] as? Int {
-                            self.cancelSiteHandoff("网页播放器的媒体请求也返回了 HTTP \(code)。")
+                            self.cancelSiteHandoff("网页播放器的媒体请求返回了 HTTP \(code)。")
                             return
                         }
                     case "webError":
@@ -527,7 +556,9 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
                     case "buffering": message = "网页播放器仍在加载影片，画面开始播放后可以切换。"
                     case "waitingForPlay": message = "请先点网页内的播放键，等影片开始播放后再切换。"
                     case "webOnly": message = "网页已加载影片，但没有可交给原生播放器的地址。可以继续在网页中观看。"
-                    case "unavailablePlaylist": message = "网页请求的播放列表未返回可用的 HLS 内容。"
+                    case "unavailablePlaylist":
+                        self.cancelSiteHandoff(self.playlistFailureMessage(status: value?["status"] as? Int))
+                        return
                     default: break
                     }
                 }
@@ -555,8 +586,6 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
             reloadSource()
             return
         }
-        // Keep the working website player available if the native handoff gets another denial.
-        if recovery == .webPlayback { refreshedAfterDenial = true }
         reset()
         status = "正在读取当前网页的片源"
         mode = .loading
@@ -584,8 +613,8 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
         timeout = Task { [weak self] in
             try? await Task.sleep(for: .seconds(30))
             guard let self, !Task.isCancelled, self.player.currentItem === item,
-                  item.status == .unknown || (self.wantsPlayback && (self.preparingHandoff ||
-                      self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate)) else { return }
+                  item.status == .unknown || self.preparingHandoff ||
+                      (self.wantsPlayback && self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate) else { return }
             let now = item.currentTime().seconds
             if now > start + 0.25 || self.bufferedEnd(for: item, at: start) > buffered + 0.25 {
                 self.armTimeout(for: item)
@@ -595,30 +624,41 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
         }
     }
 
-    private func handoffFailure(_ item: AVPlayerItem, error: NSError?, detail: String?, source: FilmSource) -> String {
+    private func playbackErrors(_ item: AVPlayerItem, error: NSError?) -> [NSError] {
+        var errors = [NSError]()
+        for first in [error, item.error as NSError?].compactMap({ $0 }) {
+            var next: NSError? = first
+            for _ in 0..<5 {
+                guard let current = next, !errors.contains(where: { $0 === current }) else { break }
+                errors.append(current)
+                next = current.userInfo[NSUnderlyingErrorKey] as? NSError
+            }
+        }
+        return errors
+    }
+
+    private func nativeFailure(_ item: AVPlayerItem, errors: [NSError], detail: String?, source: FilmSource) -> String {
         var reasons: [String] = []
         func append(_ text: String) {
             if !reasons.contains(text) { reasons.append(text) }
         }
-        for first in [error, item.error as NSError?].compactMap({ $0 }) {
-            var next: NSError? = first
-            for _ in 0..<5 {
-                guard let current = next else { break }
-                var text = "\(current.domain) \(current.code)"
-                if current.domain == NSURLErrorDomain || current.domain == AVFoundationErrorDomain {
-                    // Use the system explanation for this code without copying a signed URL from userInfo.
-                    text += "（" + NSError(domain: current.domain, code: current.code).localizedDescription + "）"
-                }
-                append(text)
-                next = current.userInfo[NSUnderlyingErrorKey] as? NSError
+        func resource(_ url: URL?) -> String {
+            guard let url, let host = url.host, ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return "" }
+            let playlist = source.playlists.contains(url) || url.pathExtension.lowercased() == "m3u8"
+            return "（\(host) · " + (playlist ? "播放列表" : "媒体资源") + "）"
+        }
+        for current in errors {
+            var text = "\(current.domain) \(current.code)"
+            if current.domain == NSURLErrorDomain && current.code == NSURLErrorNoPermissionsToReadFile {
+                text += "（无权读取资源）"
+            } else if current.domain == NSURLErrorDomain || current.domain == AVFoundationErrorDomain {
+                text += "（" + NSError(domain: current.domain, code: current.code).localizedDescription + "）"
             }
+            append(text + resource(current.userInfo[NSURLErrorFailingURLErrorKey] as? URL))
         }
         for event in (item.errorLog()?.events ?? []).suffix(3) {
             var text = "播放器日志 \(event.errorDomain) \(event.errorStatusCode)"
-            if let raw = event.uri, let url = URL(string: raw), let host = url.host {
-                let playlist = source.playlists.contains(url) || url.pathExtension.lowercased() == "m3u8"
-                text += "（\(host) · " + (playlist ? "播放列表" : "媒体资源") + "）"
-            }
+            if let raw = event.uri { text += resource(URL(string: raw)) }
             if let comment = event.errorComment?.trimmingCharacters(in: .whitespacesAndNewlines),
                !comment.isEmpty, comment.count <= 180,
                comment.range(of: #"(?i)[/?=&@\\\r\n]|cookie|authorization|token|[a-z0-9_-]{28,}"#,
@@ -635,11 +675,14 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
     private func recover(_ item: AVPlayerItem, error: NSError? = nil, detail: String? = nil) {
         guard active, player.currentItem === item, let source else { return }
         let now = item.currentTime().seconds
-        resumeTime = pendingSeek ?? (now.isFinite && now > 0 ? now : resumeTime)
-        let cause = error ?? (item.error as NSError?)
+        resumeTime = pendingSeek ?? unconfirmedSeek ?? (now.isFinite && now > 0 ? now : resumeTime)
+        let errors = playbackErrors(item, error: error)
         let log = item.errorLog()?.events.last
         let upstream = relay?.recentFailure
-        let httpStatus = upstream?.httpStatus ?? log?.errorStatusCode
+        let coreMediaForbidden = errors.contains { $0.domain == "CoreMediaErrorDomain" && $0.code == -12660 } ||
+            (log?.errorDomain == "CoreMediaErrorDomain" && log?.errorStatusCode == -12660)
+        let httpStatus = upstream?.httpStatus ?? (coreMediaForbidden ? 403 : log?.errorStatusCode)
+        let diagnostic = nativeFailure(item, errors: errors, detail: detail, source: source)
         if httpStatus == 401 || httpStatus == 403 { deniedMediaURL = source.url }
         if preparingHandoff {
             let reason: String
@@ -648,22 +691,19 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
             } else {
                 reason = "原生播放器未能载入当前片源。"
             }
-            let diagnostic = handoffFailure(item, error: error, detail: detail, source: source)
             cancelSiteHandoff(reason + "\n" + diagnostic)
             return
         }
-        lastFailure = upstream?.reason ?? cause.map { "\($0.domain) \($0.code)" }
-            ?? log.map { "\($0.errorDomain) \($0.errorStatusCode)" } ?? detail ?? lastFailure
-        if httpStatus == 401 || httpStatus == 403 {
-            if upstream == nil, let httpStatus { lastFailure = "媒体请求返回 HTTP \(httpStatus)" }
-            if refreshedAfterDenial {
-                siteRecovery = excerptLength == nil ? .webPlayback : nil
-                showError("站点仍拒绝原生播放器的媒体请求。")
-            } else {
-                refreshedAfterDenial = true
-                renewals += 1
-                reloadSource()
+        lastFailure = upstream?.reason ?? diagnostic
+        if let httpStatus, httpStatus == 401 || httpStatus == 403 {
+            if excerptLength == nil {
+                webResumeTime = hasPlayed || resumeTime > 0 ? resumeTime : nil
+                siteRecovery = .webPlayback
             }
+            let reason = "原生播放器的媒体请求被拒绝（HTTP \(httpStatus)）。"
+            lastFailure = upstream?.reason
+            showError(reason)
+            handoffMessage = [reason, upstream?.reason, diagnostic].compactMap { $0 }.joined(separator: "\n")
         } else if relay == nil {
             connectRelay(source)
         } else if renewals < 2 {
@@ -715,6 +755,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
         timeout?.cancel()
         seekSequence += 1
         pendingSeek = nil
+        unconfirmedSeek = nil
         playingSince = nil
         playing = false
         itemObservation = nil
@@ -769,6 +810,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
         stopAfterVerification = afterVerification
         guard !afterVerification, active else { return }
         active = false
+        webResumeTime = nil
         deniedMediaURL = nil
         visitedSitePage = nil
         siteRecovery = nil
