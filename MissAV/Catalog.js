@@ -284,7 +284,7 @@
       return target && pathKey(target) === key && shown(a);
     });
     const captions = anchors.filter(a => !a.querySelector("img"));
-    const thumb = img.closest(".thumbnail");
+    const thumb = img?.closest(".thumbnail");
     const media = thumb && card.contains(thumb) ? thumb : card;
     const badges = new Set();
     const addBadge = label => badges.add(/^[无無][码碼](?:影片)?$/.test(label) ? "无码影片" : label);
@@ -307,30 +307,68 @@
     });
     const ownTitles = [...card.querySelectorAll('h2,h3,h4,figcaption,[itemprop=name],[x-text$=".title"]')].map(captionText);
     const title = filmTitle([...names, ...ownTitles, ...(captionLinks.get(key) || []).map(captionText),
-      img.alt, ...anchors.map(a => a.title || a.getAttribute("aria-label"))].filter(value => compact(value).toUpperCase() !== code));
+      img?.alt, ...anchors.map(a => a.title || a.getAttribute("aria-label"))].filter(value => compact(value).toUpperCase() !== code));
     return {title: title || code, badges: [...badges], duration};
   }
-  for (const [img, {link, key}] of covers) {
+  // The mobile detail page hydrates its untitled grid in place. Both its placeholder
+  // links and its final links identify the placement in their URL fragment.
+  const watchSlots = ["mobile-watch-next", "desktop-watch-next-bottom", "desktop-watch-next-side"];
+  const watchSelector = watchSlots.map(slot => 'a[href$="' + slot + '"]').join(",");
+  let watchLinks = [];
+  if (detailPage) {
+    const bySlot = new Map(watchSlots.map(slot => [slot, []]));
+    for (const a of document.querySelectorAll(watchSelector)) {
+      const match = /(?:^#|[_-])(mobile-watch-next|desktop-watch-next-(?:bottom|side))$/i.exec(a.hash);
+      if (!match || !local(a) || a.closest(chrome) || !visible(a.closest(".thumbnail") || a)) continue;
+      bySlot.get(match[1].toLowerCase()).push(a);
+    }
+    watchLinks = [...bySlot.values()].find(group => group.length) || [];
+    if (!window.__missavWatchNextObserver) {
+      // A late response or a reordered grid must wake the native view even after polling stops.
+      const hasWatchLink = node => node.nodeType === Node.ELEMENT_NODE &&
+        (node.matches(watchSelector) || !!node.querySelector(watchSelector));
+      let timer;
+      const observer = new MutationObserver(changes => {
+        if (timer || !changes.some(change => change.type === "attributes" ?
+          hasWatchLink(change.target) || watchSlots.some(slot => change.oldValue?.endsWith(slot)) :
+          [...change.addedNodes, ...change.removedNodes].some(hasWatchLink))) return;
+        timer = setTimeout(() => {
+          timer = null;
+          window.webkit?.messageHandlers?.filmRecommendations?.postMessage(location.pathname);
+        }, 150);
+      });
+      observer.observe(document.documentElement, {subtree: true, childList: true, attributes: true,
+        attributeFilter: ["href"], attributeOldValue: true});
+      window.__missavWatchNextObserver = observer;
+    }
+  }
+  const candidates = watchLinks.length ? watchLinks.map(link => {
+    const card = link.closest(".thumbnail") || link;
+    return {img: card.querySelector("img"), link, key: pathKey(local(link)), card};
+  }) : Array.from(covers, ([img, cover]) => ({img, ...cover}));
+  for (const {img, link, key, card} of candidates) {
     if (mode === "home" && !inRecommendations(img)) continue;
-    const tile = img.closest(".thumbnail, article, [data-video-id]");
-    const page = url(link?.getAttribute("href"));
-    if (!onSite(page) || pathKey(page) === pathKey(location)) continue;
-    if (detailPage && (!isRelatedCard(img) || !visible(img))) continue;
+    const tile = card || img.closest(".thumbnail, article, [data-video-id]");
+    const page = local(link);
+    if (!page) continue;
+    page.hash = "";
+    if (items.has(page.href) || (!card && pathKey(page) === pathKey(location))) continue;
+    if (detailPage && !card && (!isRelatedCard(img) || !visible(img))) continue;
     const slug = page.pathname.split("/").filter(Boolean).pop() || "";
+    if (card && (!slug || /^(?:undefined|null)$/i.test(slug))) continue;
     if (!tile && !/^(?=.*\d)[a-z\d]+(?:[-_][a-z\d]+)+$/i.test(slug)) continue;
     if (taxonomy.test(page.pathname) || /\/(makers|series|labels|directors|search)(\/|$)/i.test(page.pathname)) continue;
-    const container = cardFor(img, link, key);
+    const container = card || cardFor(img, link, key);
     if (!shown(container)) continue;
     const metadata = cardMetadata(container, img, link, key, slug.toUpperCase());
-    page.hash = "";
-    const image = url(img.dataset.src || img.dataset.original || img.dataset.lazySrc ||
+    const image = img && url(img.dataset.src || img.dataset.original || img.dataset.lazySrc ||
       img.dataset.srcset?.split(",")[0]?.trim().split(/\s/)[0] || img.currentSrc || img.getAttribute("src"));
     const heading = headings.filter(h => !container.contains(h) && (h.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING)).pop();
     const group = compact(heading?.textContent).replace(/(?:更多|查看全部|view all)\s*$/i, "").trim();
     const film = {
-      url: page.href, ...metadata, cover: image?.href || null, preview: previewURL(container), group: group || "首页影片"
+      url: page.href, ...metadata, cover: image?.href || null, preview: previewURL(container), group: detailPage ? "相关推荐" : group || "首页影片"
     };
-    if (!items.has(page.href)) items.set(page.href, film);
+    items.set(page.href, film);
   }
   if (detailPage) {
     const actors = new Map(), tags = new Map();
@@ -379,7 +417,7 @@
     const title = filmTitle([visibleText(filmHeading), document.querySelector('meta[property="og:title"]')?.content]);
     if (recognized && !items.size) {
       const opened = window.__missavOpenedRelatedTabs ??= new WeakSet();
-      const control = relatedControls.find(c => shown(c) && !opened.has(c) &&
+      const control = !watchLinks.length && relatedControls.find(c => shown(c) && !opened.has(c) &&
         (!c.hasAttribute("href") || c.matches('a[href^="#"]') || /^javascript:\s*(?:;|void\s*\(0\);?)?$/i.test(c.getAttribute("href"))) &&
         c.getAttribute("aria-selected") !== "true" && !c.disabled && !c.closest("form"));
       if (control) {
@@ -387,12 +425,12 @@
         control.click();
       }
       // The mobile page can defer the recommendation grid until it approaches the viewport.
-      const target = [...panels].find(shown) || relatedHeadings.find(shown) ||
+      const target = watchLinks[0]?.closest(".thumbnail") || watchLinks[0] || [...panels].find(shown) || relatedHeadings.find(shown) ||
         (root === document.body ? root.querySelector("footer") : root.lastElementChild);
       target?.scrollIntoView({block: "start"});
     }
     return JSON.stringify({films: [...items.values()], detail: recognized ?
-      {title, actors: [...actors.values()], tags: [...tags.values()], hasRelatedSection: !!(relatedHeadings.length || panels.size)} : null});
+      {title, actors: [...actors.values()], tags: [...tags.values()], hasRelatedSection: !!(watchLinks.length || relatedHeadings.length || panels.size)} : null});
   }
   const feeds = new Map();
   for (const a of links) {

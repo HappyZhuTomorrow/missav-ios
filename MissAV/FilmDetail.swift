@@ -104,7 +104,7 @@ struct FilmDetail: View {
             ProgressView("正在载入相关推荐")
         } else {
             Text("暂未读到站点推荐").font(.subheadline).foregroundStyle(.secondary)
-            Button("重新读取推荐", action: page.open).buttonStyle(.glass)
+            Button("重新读取推荐", action: page.rereadRelated).buttonStyle(.glass)
         }
     }
 

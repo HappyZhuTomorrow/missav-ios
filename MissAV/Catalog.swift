@@ -120,7 +120,7 @@ private struct Listing: Decodable {
 }
 
 @MainActor
-final class Catalog: WebSession, ObservableObject {
+final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
     enum State: Equatable { case loading, ready, website, error(String) }
     enum Continuation: Equatable { case idle, loading, verify, failed(String) }
     enum Cursor: Hashable { case link(URL), recommendations }
@@ -228,6 +228,9 @@ final class Catalog: WebSession, ObservableObject {
     func activate() {
         guard !active else { return }
         active = true
+        if page == .detail {
+            webView.configuration.userContentController.add(self, contentWorld: .defaultClient, name: "filmRecommendations")
+        }
         retryCount = 0
         let updates = CatalogNetwork.shared.updates
         var previous = updates.value
@@ -242,16 +245,19 @@ final class Catalog: WebSession, ObservableObject {
             }
         }
         if needsRecovery { scheduleRetry(); return }
-        let canRead = !webView.isLoading || (page == .home && hasCommittedDocument)
+        let canRead = !webView.isLoading || ((page == .home || page == .detail) && hasCommittedDocument)
         if pendingPage != nil {
             if canRead { readPage() }
         } else if webView.url == nil && !webView.isLoading && state != .ready { open() }
         else if canRead && (state != .ready || (page == .home && awaitingHomeBatch) ||
-                            (page == .detail && !finishedReadingRelated)) { readPage() }
+                            page == .detail) { readPage() }
     }
 
     func deactivate() {
         active = false
+        if page == .detail {
+            webView.configuration.userContentController.removeScriptMessageHandler(forName: "filmRecommendations", contentWorld: .defaultClient)
+        }
         networkChanges = nil
         retryTask?.cancel()
         retryTask = nil
@@ -261,6 +267,19 @@ final class Catalog: WebSession, ObservableObject {
     private func cancelReading() {
         reading?.cancel()
         reading = nil
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard active, page == .detail, message.name == "filmRecommendations", message.frameInfo.isMainFrame,
+              let current = webView.url, Site.allows(current), message.body as? String == current.path(percentEncoded: true),
+              current.lastPathComponent.lowercased() == entry.lastPathComponent.lowercased() else { return }
+        readPage()
+    }
+
+    func rereadRelated() {
+        guard active, page == .detail else { return }
+        finishedReadingRelated = false
+        readPage()
     }
 
     override func began() {
@@ -344,7 +363,7 @@ final class Catalog: WebSession, ObservableObject {
     }
 
     override func committed() {
-        if active, page == .home { readPage() }
+        if active, page == .home || page == .detail { readPage() }
     }
 
     override func loaded() {
@@ -433,7 +452,7 @@ final class Catalog: WebSession, ObservableObject {
                                                      actors: detail.actors.filter { Site.allows($0.url) },
                                                      tags: detail.tags.filter { Site.allows($0.url) },
                                                      hasRelatedSection: detail.hasRelatedSection)
-                        var seen: Set<String> = [self.entry.lastPathComponent.lowercased()]
+                        var seen = Set<String>()
                         let related = films.filter { seen.insert($0.libraryKey).inserted }
                         let settled = !related.isEmpty && related == self.films && attempt >= 4
                         self.films = related
