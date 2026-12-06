@@ -106,8 +106,17 @@ private final class CatalogNetwork {
     }
 }
 
+struct ListingControls: Decodable {
+    let sorts: [CatalogLink]
+    let selectedSort: String?
+    let currentPage: Int
+    let lastPage: Int?
+    let pageURL: URL?
+}
+
 private struct Listing: Decodable {
     let films: [Film]
+    let controls: ListingControls?
     let detail: FilmMetadata?
     let home: Recommendations?
     let directory: [CatalogLink]?
@@ -129,6 +138,10 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
     @Published private(set) var metadata: FilmMetadata?
     @Published private(set) var finishedReadingRelated = false
     @Published private(set) var directory: [CatalogLink] = []
+    @Published private(set) var controls: ListingControls?
+    private var listStartURL: URL?
+    private var pageNumbers: [URL: Int] = [:]
+    private var firstDisplayedPage = 1
     private var feeds: [CatalogLink] = []
     @Published private(set) var cursor: Cursor?
     @Published private(set) var continuation: Continuation = .idle
@@ -201,6 +214,31 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
         openFirstPage(cachePolicy: .useProtocolCachePolicy)
     }
 
+    func visiblePage(for ids: [URL]) -> Int {
+        ids.compactMap { pageNumbers[$0] }.min() ?? firstDisplayedPage
+    }
+
+    func sort(by option: CatalogLink) {
+        guard controls?.sorts.contains(option) == true else { return }
+        replaceListing(with: option.url)
+    }
+
+    func jump(to number: Int) {
+        guard number > 0, let controls, number <= (controls.lastPage ?? Int.max),
+              let base = controls.pageURL, var parts = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return }
+        var query = (parts.queryItems ?? []).filter { $0.name != "page" }
+        query.append(URLQueryItem(name: "page", value: String(number)))
+        parts.queryItems = query
+        parts.fragment = nil
+        if let url = parts.url { replaceListing(with: url) }
+    }
+
+    private func replaceListing(with url: URL) {
+        guard active, state == .ready, Site.allows(url) else { return }
+        listStartURL = url
+        open()
+    }
+
     func refresh() {
         guard page == .home || state != .loading else { return }
         resetRecovery()
@@ -212,6 +250,9 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
         pendingPage = nil
         cursor = nil
         completedPages.removeAll()
+        controls = nil
+        pageNumbers.removeAll()
+        firstDisplayedPage = 1
         filmKeys.removeAll()
         directoryKeys.removeAll()
         if page != .home { films.removeAll() }
@@ -222,7 +263,7 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
         directory.removeAll()
         continuation = .idle
         state = .loading
-        load(URLRequest(url: entry, cachePolicy: cachePolicy))
+        load(URLRequest(url: listStartURL ?? entry, cachePolicy: cachePolicy))
     }
 
     func activate() {
@@ -519,6 +560,13 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
         }
         let newFilms = incomingFilms.filter { filmKeys.insert($0.libraryKey).inserted }
         let newEntries = incomingEntries.filter { directoryKeys.insert($0.url.pathComponents.suffix(2).joined(separator: "/")).inserted }
+        if !appending { pageNumbers.removeAll() }
+        if let controls = listing.controls {
+            self.controls = controls
+            if !appending { firstDisplayedPage = controls.currentPage }
+            for film in newFilms { pageNumbers[film.id] = controls.currentPage }
+            for item in newEntries { pageNumbers[item.id] = controls.currentPage }
+        }
         if appending {
             if !newFilms.isEmpty { films.append(contentsOf: newFilms) }
             if !newEntries.isEmpty { directory.append(contentsOf: newEntries) }
@@ -527,7 +575,7 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
             directory = newEntries
         }
         if case .link(let url) = pendingPage { completedPages.insert(url) }
-        else { completedPages.insert(entry) }
+        else { completedPages.insert(listStartURL ?? entry) }
         if let url = webView.url { completedPages.insert(url) }
         cursor = listing.next.flatMap { Site.allows($0) && !completedPages.contains($0) ? .link($0) : nil }
         pendingPage = nil

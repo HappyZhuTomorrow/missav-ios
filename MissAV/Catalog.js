@@ -24,6 +24,74 @@
     const u = url(a?.getAttribute("href"));
     return onSite(u) ? u : null;
   };
+  // Sort and page links belong to this list. Keep its keyword and filters when the
+  // site writes a relative link containing only the parameter that changed.
+  const listPath = u => u.pathname.replace(/^\/dm\d+(?=\/)/i, "").replace(/\/$/, "");
+  function listURL(target, firstPage = false) {
+    if (!onSite(target) || listPath(target) !== listPath(location)) return null;
+    const explicit = new Set(target.searchParams.keys());
+    for (const [key, value] of new URLSearchParams(location.search)) {
+      if (!explicit.has(key)) target.searchParams.append(key, value);
+    }
+    if (firstPage) target.searchParams.delete("page");
+    target.hash = "";
+    return target;
+  }
+  function listingControls() {
+    const current = new URL(location.href);
+    const sortLinks = new Map();
+    let selectedSort = null;
+    // Only the sort dropdown owns these links. Pagination also carries ?sort=.
+    const toggles = root.querySelectorAll('a[href],button,[aria-haspopup]');
+    for (const toggle of toggles) {
+      const name = compact(toggle.textContent);
+      const sortToggle = /^(?:排序|sort(?:ed)?(?: by)?|並び順|정렬)\s*[:：]/i.test(name);
+      if (!sortToggle &&
+          !(toggle.matches('a[href="#"],button,[aria-haspopup]') && toggle.parentElement.matches(".relative") &&
+            toggle.parentElement.querySelector('a[href*="sort="]'))) continue;
+      for (const a of toggle.parentElement.querySelectorAll('a[href*="sort="]')) {
+        const target = listURL(local(a), true);
+        const label = compact(a.textContent);
+        if (!target || !label) continue;
+        const key = target.searchParams.get("sort");
+        if (key) sortLinks.set(key, {name: label, url: target.href});
+      }
+      if (sortLinks.size > 1 || (sortToggle && sortLinks.size)) {
+        selectedSort = sortLinks.get(current.searchParams.get("sort"))?.name ||
+          [...sortLinks.values()].find(option => name.endsWith(option.name))?.name || null;
+        break;
+      }
+      sortLinks.clear();
+    }
+    if (!sortLinks.size) {
+      const select = root.querySelector('select[name="sort"]');
+      for (const option of select?.options || []) {
+        if (option.disabled || !option.value) continue;
+        const target = new URL(current);
+        target.searchParams.set("sort", option.value);
+        target.searchParams.delete("page");
+        const name = compact(option.textContent);
+        sortLinks.set(option.value, {name, url: target.href});
+        if (option.selected) selectedSort = name;
+      }
+    }
+    const field = document.querySelector('input[name="page"]');
+    const pageNumber = value => {
+      const digits = compact(value).replace(/[,，]/g, "");
+      const number = Number(digits);
+      return /^\d+$/.test(digits) && Number.isSafeInteger(number) && number > 0 ? number : null;
+    };
+    const currentPage = pageNumber(field?.value) || pageNumber(current.searchParams.get("page")) || 1;
+    const lastLink = listURL(local(document.querySelector('[rel~="last"][href]')));
+    const lastPage = pageNumber(field?.max) || pageNumber(field?.parentElement?.textContent.match(/[/／]\s*([\d,，]+)/)?.[1]) ||
+      pageNumber(lastLink?.searchParams.get("page"));
+    const paged = !!field || !!lastPage || links.some(a => {
+      const target = local(a);
+      return target && listPath(target) === listPath(current) && pageNumber(target.searchParams.get("page")) &&
+        (a.relList.contains("next") || a.relList.contains("prev") || /^\d+$/.test(compact(a.textContent)));
+    });
+    return {sorts: [...sortLinks.values()], selectedSort, currentPage, lastPage, pageURL: paged ? current.href : null};
+  }
   function nextPage() {
     const candidates = [...document.querySelectorAll('link[rel~="next"], a[rel~="next"]'),
       ...links.filter(a => /下一[页頁]|next page|^next$|次のページ/i.test(a.getAttribute("aria-label") || a.title || compact(a.textContent)))];
@@ -40,7 +108,7 @@
       const u = local(a);
       if (!u || a.getAttribute("aria-disabled") === "true") continue;
       u.hash = "";
-      if (u.href !== current.href) return u.href;
+      if (u.href !== current.href) return listURL(u)?.href || u.href;
     }
     return null;
   }
@@ -94,7 +162,7 @@
       entries.set(u.href, entry);
     }
     const empty = /暂无数据|暫無資料|没有结果|沒有結果|no results/i.test(root.innerText);
-    return JSON.stringify({films: [], directory: [...entries.values()].filter(e => e.name), empty, next: nextPage()});
+    return JSON.stringify({films: [], directory: [...entries.values()].filter(e => e.name), empty, next: nextPage(), controls: listingControls()});
   }
   const follows = (el, after) => !!(after.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
   let inRecommendations = () => false;
@@ -453,5 +521,6 @@
       /^(?:暂无推荐(?:影片)?|暫無推薦(?:影片)?|没有推荐影片|沒有推薦影片|no recommendations)[。.!！]?$/i.test(compact(el.textContent)));
   const home = mode === "home" ? {found: !!recommendationHeading, more: !!moreControl, busy: recommendationBusy, empty: !!noRecommendations} : undefined;
   return JSON.stringify({films: [...items.values()], home, feeds: [...feeds.values()], empty, next: nextPage(),
+    controls: mode === "listing" ? listingControls() : undefined,
     searchAction: hasSearch ? action.href : null, searchField: hasSearch ? input.name : null});
 })

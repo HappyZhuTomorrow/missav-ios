@@ -128,13 +128,15 @@ struct FavoriteAction: View {
 
 struct FilmGrid: View {
     let films: [Film]
+    var tracksPages = false
     let openDetail: (Film) -> Void
     var body: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 147, maximum: 330), spacing: 14, alignment: .topLeading)], alignment: .leading, spacing: 20) {
             ForEach(films) { film in
-                FilmTile(film: film, openDetail: openDetail)
+                FilmTile(film: film, openDetail: openDetail).id(film.id)
             }
         }
+        .scrollTargetLayout(isEnabled: tracksPages)
     }
 }
 
@@ -187,14 +189,11 @@ private struct ListingResults: View {
 
     var body: some View {
         CatalogSurface(catalog: catalog) {
-            if catalog.films.isEmpty && catalog.cursor == nil {
-                ContentUnavailableView("没有找到影片", systemImage: "magnifyingglass", description: Text("试试其他片名或番号。"))
-            } else {
-                ScrollView {
-                    VStack(spacing: 22) {
-                        FilmGrid(films: catalog.films, openDetail: openDetail)
-                        CatalogContinuation(catalog: catalog)
-                    }.padding(18).frame(maxWidth: 1040)
+            CatalogResultsScroll(catalog: catalog) {
+                if catalog.films.isEmpty && catalog.cursor == nil {
+                    ContentUnavailableView("没有找到影片", systemImage: "magnifyingglass", description: Text("试试其他片名或番号。"))
+                } else {
+                    FilmGrid(films: catalog.films, tracksPages: true, openDetail: openDetail)
                 }
             }
         }
@@ -294,35 +293,37 @@ private struct DirectoryListing: View {
 
     var body: some View {
         CatalogSurface(catalog: catalog, loadingLabel: "正在读取" + link.name + "目录") {
-            if catalog.directory.isEmpty && catalog.cursor == nil {
-                ContentUnavailableView("暂无" + link.name, systemImage: page == .actors ? "person.2" : "tag")
-            } else if page == .actors {
-                ScrollView {
-                    VStack(spacing: 14) {
-                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 18) {
-                            ForEach(catalog.directory) { actor in
-                                NavigationLink(value: LibraryRoute.collection(actor)) {
-                                    ActorCard(actor: actor)
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel(actor.name)
+            CatalogResultsScroll(catalog: catalog, maxWidth: 820) {
+                if catalog.directory.isEmpty && catalog.cursor == nil {
+                    ContentUnavailableView("暂无" + link.name, systemImage: page == .actors ? "person.2" : "tag")
+                } else if page == .actors {
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 18) {
+                        ForEach(catalog.directory) { actor in
+                            NavigationLink(value: LibraryRoute.collection(actor)) {
+                                ActorCard(actor: actor)
                             }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(actor.name)
+                            .id(actor.id)
                         }
-                        CatalogContinuation(catalog: catalog)
-                    }.padding(16).frame(maxWidth: 820)
+                    }.scrollTargetLayout()
+                } else {
+                    LazyVStack(spacing: 0) {
+                        ForEach(catalog.directory) { entry in
+                            NavigationLink(value: LibraryRoute.collection(entry)) {
+                                HStack {
+                                    Text(entry.name)
+                                    Spacer()
+                                    Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.secondary)
+                                }
+                                .frame(minHeight: 48).contentShape(.rect)
+                            }
+                            .buttonStyle(.plain)
+                            .overlay(alignment: .bottom) { Divider() }
+                            .id(entry.id)
+                        }
+                    }.scrollTargetLayout()
                 }
-            } else {
-                List {
-                    ForEach(catalog.directory) { entry in
-                        NavigationLink(value: LibraryRoute.collection(entry)) {
-                            Text(entry.name)
-                        }
-                    }
-                    if catalog.cursor != nil {
-                        CatalogContinuation(catalog: catalog)
-                            .listRowBackground(Color.clear)
-                    }
-                }.scrollContentBackground(.hidden)
             }
         }
         .navigationTitle(link.name).navigationBarTitleDisplayMode(.inline)
