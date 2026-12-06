@@ -3,6 +3,7 @@
   const widget = ".plyr, .video-js, #player, [data-player], .jwplayer";
   const unwanted = 'a[href], .thumbnail, [class*="preview"], [class*="trailer"], .advertisement';
   const prepared = new WeakSet();
+  const mutedForPreparation = new WeakMap();
   const slots = new WeakMap();
   const prefix = "missav-film-frame:";
   const area = node => node.clientWidth * node.clientHeight;
@@ -24,16 +25,6 @@
       }
     });
   }
-  // This web view has no visible player. Keep any brief metadata preparation silent.
-  function mute(el) {
-    if (el instanceof HTMLMediaElement) {
-      if (!el.muted) el.muted = true;
-      if (el instanceof HTMLVideoElement && !el.playsInline) el.playsInline = true;
-    }
-  }
-  for (const event of ["loadstart", "play", "playing", "volumechange"])
-    document.addEventListener(event, e => mute(e.target), true);
-
   function pickManifest(records, direct, allowTiming) {
     const entries = records.filter(r => r && mediaURL(r.url));
     const matches = direct ? entries.filter(r => r.url === direct || r.requested === direct) : [];
@@ -76,7 +67,14 @@
       }
       if (stage !== "checkAccess" && (hanimePage || (!document.querySelector(widget) && window === window.top && !records.some(r => r.body)))) return {kind: "missing"};
     }
-    if (stage === "checkAccess") return {kind: main ? "player" : access === "content" ? "sitePage" : "missing"};
+    if (stage === "checkAccess") {
+      if (main && mutedForPreparation.has(main)) {
+        main.muted = mutedForPreparation.get(main);
+        mutedForPreparation.delete(main);
+        prepared.delete(main);
+      }
+      return {kind: main ? "player" : access === "content" ? "sitePage" : "missing"};
+    }
     if (main?.mediaKeys || main?.webkitKeys) return {kind: "protected"};
     const direct = main && [main.currentSrc, ...[...main.querySelectorAll("source[src]")].filter(s =>
       !s.type || main.canPlayType(s.type)).map(s => s.src), main.src].map(mediaURL).find(Boolean);
@@ -128,7 +126,9 @@
         cors: !!chosen || (main && main.crossOrigin !== null), origins: [...origins], playlists: [...playlists]};
     }
     if (main && stage !== "passive") {
-      document.querySelectorAll("video,audio").forEach(mute);
+      if (!mutedForPreparation.has(main)) mutedForPreparation.set(main, main.muted);
+      main.muted = true;
+      main.playsInline = true;
       main.preload = "metadata";
       if (stage === "prepare") return {kind: "prime"};
       if (!prepared.has(main)) {

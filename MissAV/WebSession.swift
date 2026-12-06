@@ -18,7 +18,7 @@ class WebSession: NSObject, WKNavigationDelegate {
     private var navigation: WKNavigation?
     private let superseded = NSHashTable<WKNavigation>.weakObjects()
 
-    init(entry: URL, autoplay: Bool = false) {
+    init(entry: URL, allowsMutedPreparation: Bool = false) {
         self.entry = entry
         site = Site.matching(entry) ?? .missav
         let configuration = WKWebViewConfiguration()
@@ -30,7 +30,7 @@ class WebSession: NSObject, WKNavigationDelegate {
         }
         configuration.allowsInlineMediaPlayback = true
         configuration.allowsPictureInPictureMediaPlayback = true
-        if autoplay { configuration.mediaTypesRequiringUserActionForPlayback = [] }
+        if allowsMutedPreparation { configuration.mediaTypesRequiringUserActionForPlayback = .audio }
         webView = WKWebView(frame: .zero, configuration: configuration)
         super.init()
         webView.navigationDelegate = self

@@ -140,6 +140,37 @@ final class MissAVUITests: XCTestCase {
     }
 
     @MainActor
+    func testDeniedPlaylistCanPlayOnSiteAndRetryCurrentFilm() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment["MISSAV_FIXTURE"] = "1"
+        app.launchArguments = ["-library.site", "missav", "-library.cardPreviews", "NO"]
+        app.launch()
+        let card = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "网页播放测试影片")).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 20))
+        card.tap()
+        let play = app.buttons.matching(identifier: "播放影片").firstMatch
+        XCTAssertTrue(play.waitForExistence(timeout: 8))
+        play.tap()
+        let website = app.buttons["在网页中播放"]
+        XCTAssertTrue(website.waitForExistence(timeout: 90))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "HTTP 403")).firstMatch.exists)
+        XCTAssertFalse(app.navigationBars["站点验证"].exists)
+        website.tap()
+        let webPlay = app.webViews.buttons["开始网页播放"]
+        XCTAssertTrue(webPlay.waitForExistence(timeout: 8))
+        webPlay.tap()
+        XCTAssertTrue(app.webViews.staticTexts["网页播放中"].waitForExistence(timeout: 12))
+        app.navigationBars["网页播放"].buttons["关闭"].tap()
+        app.buttons["重新载入影片"].tap()
+        let progress = app.sliders["播放进度"]
+        XCTAssertTrue(app.buttons["暂停"].waitForExistence(timeout: 20))
+        let initial = try XCTUnwrap(progress.value as? String)
+        let advancing = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "enabled == YES AND value != %@", initial), object: progress)
+        XCTAssertEqual(XCTWaiter.wait(for: [advancing], timeout: 10), .completed)
+    }
+
+    @MainActor
     func testOpenFilmPlayAndReturn() throws {
         let app = XCUIApplication()
         app.launchEnvironment["MISSAV_FIXTURE"] = "1"

@@ -158,8 +158,10 @@ private struct EpisodePlayer: View {
             case .error(let message):
                 VStack(spacing: 12) {
                     Text(message).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    if session.needsSiteConfirmation {
-                        Button("前往站点确认", action: { confirmingSite = true }).buttonStyle(.glassProminent)
+                    if let recovery = session.siteRecovery {
+                        Button(recovery == .verification ? "前往站点确认" : "在网页中播放") {
+                            confirmingSite = true
+                        }.buttonStyle(.glassProminent)
                     }
                     Button("重新载入影片", action: session.reloadFilm).buttonStyle(.glass)
                 }.padding()
@@ -178,21 +180,26 @@ struct PlaybackVerification: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .onChange(of: session.needsSiteConfirmation, initial: true) { _, required in
-                presented = required
+            .onChange(of: session.siteRecovery, initial: true) { _, recovery in
+                presented = recovery == .verification
             }
             .sheet(isPresented: $presented, onDismiss: session.verificationSheetClosed) {
                 NavigationStack {
                     SiteView(webView: session.webView)
-                        .navigationTitle("站点验证").navigationBarTitleDisplayMode(.inline)
+                        .navigationTitle(session.siteRecovery == .webPlayback ? "网页播放" : "站点验证")
+                        .navigationBarTitleDisplayMode(.inline)
                         .toolbar {
                             ToolbarItem(placement: .cancellationAction) { Button("关闭") { presented = false } }
-                            ToolbarItem(placement: .confirmationAction) {
-                                Button("重试播放") { presented = false; session.reloadFilm() }
+                            ToolbarItemGroup(placement: .confirmationAction) {
+                                if session.siteRecovery == .webPlayback {
+                                    Button("刷新网页", systemImage: "arrow.clockwise", action: session.refreshSitePlayer)
+                                        .labelStyle(.iconOnly)
+                                }
+                                Button("重试原生播放") { presented = false; session.reloadFilm() }
                             }
                         }
                 }
-                .task { if await session.resumeWhenVerified() { presented = false } }
+                .task { if await session.presentSitePage() { presented = false } }
             }
     }
 }

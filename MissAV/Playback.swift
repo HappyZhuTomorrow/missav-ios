@@ -17,9 +17,11 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
     @Published private(set) var timeline = Timeline()
     @Published private(set) var playing = false
     @Published private(set) var hasPlayed = false
-    @Published private(set) var needsSiteConfirmation = false
+    enum SiteRecovery: Equatable { case verification, webPlayback }
+    @Published private(set) var siteRecovery: SiteRecovery?
     @Published private(set) var episodes: [Film] = []
-    private var blockedDocument = false
+    private var visitedSitePage: SiteRecovery?
+    private var webMediaSuspended = false
     let player = AVPlayer()
     private var timeObserver: Any?
     private var pendingSeek: Double?
@@ -51,8 +53,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
     init(entry: URL, excerptLength: Double? = nil, readsEpisodes: Bool = false) {
         self.excerptLength = excerptLength
         self.readsEpisodes = readsEpisodes && Site.matching(entry) == .hanime1
-        super.init(entry: entry, autoplay: true)
-        // Only AVPlayer presents media. WebKit may briefly initialize the selected film muted.
+        super.init(entry: entry, allowsMutedPreparation: true)
         webView.frame.size = CGSize(width: 390, height: 700)
         let scripts: [(String, WKContentWorld)] = [("PlaylistObserver", .page), ("FilmMedia", .defaultClient)]
         for (name, world) in scripts {
@@ -85,7 +86,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
         if readsEpisodes {
             webView.configuration.userContentController.add(self, contentWorld: .defaultClient, name: "hanimeEpisodes")
         }
-        webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
+        setWebMediaSuspended(true)
         open()
     }
 
@@ -98,7 +99,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
             if episodes != valid { episodes = valid }
             return
         }
-        guard active, mode == .loading || needsSiteConfirmation, !message.frameInfo.isMainFrame,
+        guard active, mode == .loading || siteRecovery != nil, !message.frameInfo.isMainFrame,
               let slot = message.body as? String, UUID(uuidString: slot) != nil,
               frames[slot] != nil || frames.count < 64 else { return }
         frames[slot] = message.frameInfo
@@ -139,35 +140,33 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
     override func loaded() {
         guard active, mode == .loading, source == nil, resolving == nil else { return }
         if mainDocumentDenied {
-            blockedDocument = true
-            needsSiteConfirmation = true
+            siteRecovery = .verification
             showError("站点未允许访问这部影片。可前往影片页确认后重试。")
             return
         }
         resolveFilm()
     }
 
-    // Keep the challenged WebKit document alive while the user interacts with it.
-    func resumeWhenVerified() async -> Bool {
-        let revision = documentRevision
-        var sawGate = blockedDocument
-        while active && needsSiteConfirmation && !Task.isCancelled {
+    func presentSitePage() async -> Bool {
+        guard active, let recovery = siteRecovery, !Task.isCancelled else { return false }
+        setWebMediaSuspended(false)
+        let firstVisit = visitedSitePage != recovery
+        visitedSitePage = recovery
+        if recovery == .webPlayback {
+            // Initialize the site's player in the foreground after the failed media load.
+            // Reopening the sheet keeps any source the user selected there.
+            if firstVisit { refreshSitePlayer() }
+            return false
+        }
+        while active && siteRecovery == recovery && !Task.isCancelled {
             if hasCommittedDocument {
                 let inspectedRevision = documentRevision
                 let state = await inspect(stage: "checkAccess")?["kind"] as? String
-                guard !Task.isCancelled, active else { return false }
-                if state == "gate" { sawGate = true }
-                if state == "player" || state == "sitePage", sawGate || revision != documentRevision,
+                guard !Task.isCancelled, active, siteRecovery == recovery else { return false }
+                if state == "player" || state == "sitePage",
                    hasCommittedDocument, inspectedRevision == documentRevision, let url = webView.url, site.allows(url) {
                     documentAccessRestored()
-                    needsSiteConfirmation = false
-                    blockedDocument = false
-                    if site.isSameFilm(url, as: entry) {
-                        mode = .loading
-                        resolveFilm()
-                    } else {
-                        reloadSource()
-                    }
+                    retryFromSitePage()
                     return true
                 }
             }
@@ -188,19 +187,20 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
                 guard !Task.isCancelled, self.generation == current else { return }
                 switch value?["kind"] as? String {
                 case "gate":
-                    self.blockedDocument = true
-                    self.needsSiteConfirmation = true
+                    self.siteRecovery = .verification
                     self.showError("站点要求验证。完成后可从上次进度继续。")
                     return
                 case "protected":
-                    self.needsSiteConfirmation = false
+                    self.siteRecovery = nil
                     self.showError("此片源需要站点授权的内容许可证，当前无法交给系统播放器。")
                     return
                 case "prime":
-                    await self.webView.setAllMediaPlaybackSuspended(false)
+                    await withCheckedContinuation { (ready: CheckedContinuation<Void, Never>) in
+                        self.setWebMediaSuspended(false) { ready.resume() }
+                    }
                     primed = true
                 case "media":
-                    if self.site == .hanime1 && !self.site.isSameFilm(self.webView.url, as: self.entry) {
+                    if (self.site == .hanime1 || self.visitedSitePage != nil) && !self.site.isSameFilm(self.webView.url, as: self.entry) {
                         self.showError("站点打开了其他页面，请重新载入这部影片。")
                         return
                     }
@@ -208,7 +208,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
                        !Task.isCancelled, self.generation == current {
                         self.timeout?.cancel()
                         self.source = source
-                        self.webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
+                        self.setWebMediaSuspended(true)
                         self.frames.removeAll()
                         if self.renewals > 0 {
                             self.connectRelay(source)
@@ -270,7 +270,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
                 guard let self, self.active, self.player.currentItem === item else { return }
                 switch item.status {
                 case .readyToPlay:
-                    self.needsSiteConfirmation = false
+                    self.siteRecovery = nil
                     self.mode = .native
                     if seconds.isFinite && seconds > 0.5 {
                         self.performSeek(to: seconds, restoring: true)
@@ -391,13 +391,32 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
     func reloadFilm() {
         renewals = 0
         refreshedAfterDenial = false
-        needsSiteConfirmation = false
-        blockedDocument = false
         lastFailure = nil
-        reloadSource()
+        retryFromSitePage()
+    }
+
+    func refreshSitePlayer() {
+        guard active, siteRecovery == .webPlayback else { return }
+        load(URLRequest(url: entry, cachePolicy: .reloadIgnoringLocalCacheData))
+    }
+
+    private func retryFromSitePage() {
+        let recovery = siteRecovery
+        siteRecovery = nil
+        guard let recovery, visitedSitePage == recovery, hasCommittedDocument, site.isSameFilm(webView.url, as: entry) else {
+            reloadSource()
+            return
+        }
+        // Keep the working website player available if the native handoff gets another denial.
+        if recovery == .webPlayback { refreshedAfterDenial = true }
+        reset()
+        status = "正在读取当前网页的片源"
+        mode = .loading
+        resolveFilm()
     }
 
     private func reloadSource() {
+        visitedSitePage = nil
         reset()
         mode = .loading
         load(URLRequest(url: entry, cachePolicy: .reloadIgnoringLocalCacheData))
@@ -440,9 +459,8 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
         if httpStatus == 401 || httpStatus == 403 {
             if upstream == nil, let httpStatus { lastFailure = "媒体请求返回 HTTP \(httpStatus)" }
             if refreshedAfterDenial {
-                blockedDocument = false
-                needsSiteConfirmation = true
-                showError("站点刷新后仍拒绝媒体请求。可前往影片页确认访问权限，再从此处继续。")
+                siteRecovery = excerptLength == nil ? .webPlayback : nil
+                showError("站点仍拒绝原生播放器的媒体请求。")
             } else {
                 refreshedAfterDenial = true
                 renewals += 1
@@ -509,12 +527,22 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
         player.replaceCurrentItem(with: nil)
     }
 
+    private func setWebMediaSuspended(_ suspended: Bool, completion: (@MainActor @Sendable () -> Void)? = nil) {
+        // WebKit counts suspension requests, including repeated requests to suspend.
+        guard suspended != webMediaSuspended else {
+            completion?()
+            return
+        }
+        webMediaSuspended = suspended
+        webView.setAllMediaPlaybackSuspended(suspended, completionHandler: completion)
+    }
+
     private func reset() {
         generation += 1
         cookieSync?.cancel()
         resolving?.cancel()
         resolving = nil
-        webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
+        setWebMediaSuspended(true)
         removeItem()
         relay?.stop()
         relay = nil
@@ -523,6 +551,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
     }
 
     private func showError(_ message: String) {
+        if siteRecovery == nil, visitedSitePage == .webPlayback { siteRecovery = .webPlayback }
         let position = hasPlayed ? "上次进度 \(PlayerPreferences.clock(resumeTime))。" : ""
         let detail = lastFailure.map { "（\($0)）" } ?? ""
         reset()
@@ -530,6 +559,7 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
     }
 
     func verificationSheetClosed() {
+        if siteRecovery != nil { setWebMediaSuspended(true) }
         if stopAfterVerification { stop() }
     }
 
@@ -538,6 +568,8 @@ final class Playback: WebSession, ObservableObject, WKScriptMessageHandler, WKHT
         stopAfterVerification = afterVerification
         guard !afterVerification, active else { return }
         active = false
+        visitedSitePage = nil
+        siteRecovery = nil
         webView.configuration.websiteDataStore.httpCookieStore.remove(self)
         if let timeObserver {
             player.removeTimeObserver(timeObserver)

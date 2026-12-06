@@ -13,6 +13,11 @@ def verification_page(body):
 
 
 class FixtureHandler(SimpleHTTPRequestHandler):
+    def send_head(self):
+        if urlsplit(self.path).path == "/media/denied.m3u8":
+            return self.send_error(403)
+        return super().send_head()
+
     def send_html(self, body, status=200):
         data = body.encode("utf-8")
         self.send_response(status)
