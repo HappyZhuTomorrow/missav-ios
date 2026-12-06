@@ -91,6 +91,7 @@ enum LibraryRoute: Hashable {
 
 private struct LibraryPage<Content: View>: View {
     let content: (@escaping (Film) -> Void) -> Content
+    @EnvironmentObject private var library: FilmLibrary
     @EnvironmentObject private var previews: CardPreviewSelection
     @State private var path: [LibraryRoute] = []
 
@@ -108,7 +109,7 @@ private struct LibraryPage<Content: View>: View {
                     case .detail(let film):
                         FilmDetail(film: film, openDetail: { push(.detail($0)) }, openCollection: { push(.collection($0)) })
                     case .collection(let link):
-                        RemoteListing(url: link.url, openDetail: { push(.detail($0)) })
+                        RemoteListing(url: link.url, script: library.searchScript, openDetail: { push(.detail($0)) })
                             .navigationTitle(link.name).navigationBarTitleDisplayMode(.inline)
                             .toolbar(.hidden, for: .tabBar)
                     case .directory(let link, let page):
@@ -146,6 +147,7 @@ struct FilmGrid: View {
 struct CatalogSurface<Content: View>: View {
     @ObservedObject var catalog: Catalog
     @EnvironmentObject private var library: FilmLibrary
+    @State private var showingSite = false
     var loadingLabel = "正在载入影片"
     @ViewBuilder let content: () -> Content
 
@@ -160,7 +162,9 @@ struct CatalogSurface<Content: View>: View {
             }
             switch catalog.state {
             case .website:
-                if !catalog.isRecommendationFeed { SiteView(webView: catalog.webView) }
+                if !catalog.isRecommendationFeed {
+                    Button("前往站点完成验证") { showingSite = true }.buttonStyle(.glass)
+                }
             case .loading where !hasPreviousRecommendations:
                 ink.overlay { ProgressView(loadingLabel) }
             case .error(let message) where !hasPreviousRecommendations:
@@ -170,6 +174,10 @@ struct CatalogSurface<Content: View>: View {
                 content().frame(maxWidth: .infinity, maxHeight: .infinity).background(ink)
             }
         }
+        .sheet(isPresented: $showingSite) { VerificationSheet(catalog: catalog) }
+        .onChange(of: catalog.state) { _, state in
+            if state != .website { showingSite = false }
+        }
         .onChange(of: catalog.films, initial: true) { _, films in library.updateMetadata(from: films) }
     }
 }
@@ -178,8 +186,9 @@ private struct RemoteListing: View {
     @StateObject private var catalog: Catalog
     let openDetail: (Film) -> Void
 
-    init(url: URL, openDetail: @escaping (Film) -> Void) {
-        _catalog = StateObject(wrappedValue: Catalog(url: url))
+    init(url: URL, script: SearchScript, openDetail: @escaping (Film) -> Void) {
+        let urls = script.collectionURLs(for: url)
+        _catalog = StateObject(wrappedValue: Catalog(url: urls.first, fallbackSearchURL: urls.fallback))
         self.openDetail = openDetail
     }
 
@@ -237,13 +246,20 @@ struct CatalogContinuation: View {
             .onChange(of: catalog.continuation) { _, status in
                 if status != .verify { showingSite = false }
             }
-            .sheet(isPresented: $showingSite) {
-                NavigationStack {
-                    SiteView(webView: catalog.webView)
-                        .navigationTitle("站点验证").navigationBarTitleDisplayMode(.inline)
-                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { showingSite = false } } }
-                }
-            }
+            .sheet(isPresented: $showingSite) { VerificationSheet(catalog: catalog) }
+        }
+    }
+}
+
+private struct VerificationSheet: View {
+    let catalog: Catalog
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            SiteView(webView: catalog.webView)
+                .navigationTitle("站点验证").navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
         }
     }
 }

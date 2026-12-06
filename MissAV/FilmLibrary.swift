@@ -24,6 +24,41 @@ enum SearchScript: String, CaseIterable {
             return (simplified, traditional == simplified ? nil : traditional)
         }
     }
+
+    func collectionURLs(for url: URL) -> (first: URL, fallback: URL?) {
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return (url, nil) }
+        func variants(for keyword: String, replacing: (String) -> URL?) -> (URL, URL?) {
+            let words = terms(for: keyword)
+            let first = words.first == keyword ? url : replacing(words.first) ?? url
+            return (first, words.fallback.flatMap { $0 == keyword ? url : replacing($0) })
+        }
+
+        let path = parts.percentEncodedPath.components(separatedBy: "/")
+        guard let index = path.lastIndex(where: { !$0.isEmpty }) else { return (url, nil) }
+        if path[index].lowercased() == "search", let items = parts.queryItems,
+           let field = items.firstIndex(where: { ["q", "keyword"].contains($0.name) && $0.value?.isEmpty == false }),
+           let keyword = items[field].value {
+            return variants(for: keyword) { term in
+                var query = items
+                query[field].value = term
+                var updated = parts
+                updated.queryItems = query
+                return updated.url
+            }
+        }
+        let collections = ["genre", "genres", "tag", "tags", "category", "categories", "label", "labels", "search"]
+        guard index > 0, collections.contains(path[index - 1].lowercased()),
+              let keyword = path[index].removingPercentEncoding else { return (url, nil) }
+        return variants(for: keyword) { term in
+            let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/%;"))
+            guard let encoded = term.addingPercentEncoding(withAllowedCharacters: allowed) else { return nil }
+            var segments = path
+            segments[index] = encoded
+            var updated = parts
+            updated.percentEncodedPath = segments.joined(separator: "/")
+            return updated.url
+        }
+    }
 }
 
 struct WatchEntry: Codable, Identifiable, Equatable {

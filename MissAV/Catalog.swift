@@ -122,7 +122,7 @@ private struct Listing: Decodable {
     let directory: [CatalogLink]?
     let feeds: [CatalogLink]?
     let empty: Bool?
-    let emptySearch: Bool?
+    let emptyResults: Bool?
     let gate: Bool?
     let next: URL?
     let searchAction: URL?
@@ -463,13 +463,13 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
             defer { if !Task.isCancelled { self?.reading = nil } }
             var attempt = 0
             var pollsWithoutMore = 0
-            var emptySearchPolls = 0
+            var emptyResultPolls = 0
             while !Task.isCancelled {
                 guard let self else { return }
                 if let raw = try? await self.evaluate("(\(extractor))('\(self.page.rawValue)')") as? String,
                    let listing = try? JSONDecoder().decode(Listing.self, from: Data(raw.utf8)), !Task.isCancelled {
                     let films = listing.films.filter { Site.allows($0.url) }
-                    emptySearchPolls = listing.emptySearch == true ? emptySearchPolls + 1 : 0
+                    emptyResultPolls = listing.emptyResults == true ? emptyResultPolls + 1 : 0
                     if self.page == .home, let recommendations = listing.home {
                         self.feeds = (listing.feeds ?? []).filter { Site.allows($0.url) }
                         self.action = listing.searchAction.flatMap { Site.allows($0) ? $0 : nil }
@@ -516,10 +516,10 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
                             self.state = .ready
                             return
                         }
-                    } else if self.page == .listing && (!films.isEmpty || listing.empty == true || emptySearchPolls >= 3) {
+                    } else if self.page == .listing && (!films.isEmpty || listing.empty == true || emptyResultPolls >= 3) {
                         let fallback = self.fallbackSearchURL
                         self.fallbackSearchURL = nil
-                        if films.isEmpty, emptySearchPolls >= 3, self.pendingPage == nil,
+                        if films.isEmpty, self.pendingPage == nil,
                            self.listStartURL == nil, let fallback, Site.allows(fallback) {
                             self.listStartURL = fallback
                             self.open()
@@ -559,7 +559,10 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
                         }
                         return
                     }
-                } else if attempt >= 4 && self.state != .ready { self.state = .website }
+                } else if attempt >= 14 && self.state != .website {
+                    self.failed("暂时无法读取影片列表，请重试。")
+                    return
+                }
                 try? await Task.sleep(for: .seconds(attempt >= 4 ? 2 : 0.4))
             }
         }
