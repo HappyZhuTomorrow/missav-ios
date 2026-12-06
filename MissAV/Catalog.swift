@@ -111,13 +111,22 @@ private final class CatalogNetwork {
 struct ListingControls: Decodable {
     let sorts: [CatalogLink]
     let selectedSort: String?
+    let genres: [CatalogLink]?
+    let selectedGenre: String?
     let currentPage: Int
     let lastPage: Int?
     let pageURL: URL?
 }
 
+struct HomeSection: Decodable, Equatable {
+    let name: String
+    let url: URL?
+    let films: [Film]
+}
+
 private struct Listing: Decodable {
     let films: [Film]
+    let sections: [HomeSection]?
     let controls: ListingControls?
     let detail: FilmMetadata?
     let home: Recommendations?
@@ -138,6 +147,7 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
     enum Cursor: Hashable { case link(URL), recommendations }
     @Published private(set) var state: State = .loading
     @Published private(set) var films: [Film] = []
+    @Published private(set) var sections: [HomeSection] = []
     @Published private(set) var metadata: FilmMetadata?
     @Published private(set) var finishedReadingRelated = false
     @Published private(set) var directory: [CatalogLink] = []
@@ -175,7 +185,13 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
         webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
     }
 
-    var isRecommendationFeed: Bool { page == .home }
+    var isHomePage: Bool { page == .home }
+    var isRecommendationFeed: Bool { isHomePage && site == .missav }
+    private var pageUpdateHandler: String? {
+        if page == .detail { return "filmRecommendations" }
+        return isHomePage && site == .hanime1 ? "homeSections" : nil
+    }
+    var requiresVerification: Bool { state == .website || continuation == .verify }
     var isRetrying: Bool { retryTask != nil }
 
     func link(to channel: BrowseChannel) -> CatalogLink {
@@ -231,12 +247,17 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
         replaceListing(with: option.url)
     }
 
+    func selectGenre(_ genre: CatalogLink) {
+        guard controls?.genres?.contains(genre) == true else { return }
+        replaceListing(with: genre.url)
+    }
+
     func jump(to number: Int) {
         guard number > 0, let controls, number <= (controls.lastPage ?? Int.max),
               let base = controls.pageURL, var parts = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return }
-        var query = (parts.queryItems ?? []).filter { $0.name != "page" }
+        var query = (parts.percentEncodedQueryItems ?? []).filter { $0.name != "page" }
         query.append(URLQueryItem(name: "page", value: String(number)))
-        parts.queryItems = query
+        parts.percentEncodedQueryItems = query
         parts.fragment = nil
         if let url = parts.url { replaceListing(with: url) }
     }
@@ -278,8 +299,8 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
     func activate() {
         guard !active else { return }
         active = true
-        if page == .detail {
-            webView.configuration.userContentController.add(self, contentWorld: .defaultClient, name: "filmRecommendations")
+        if let pageUpdateHandler {
+            webView.configuration.userContentController.add(self, contentWorld: .defaultClient, name: pageUpdateHandler)
         }
         retryCount = 0
         let updates = CatalogNetwork.shared.updates
@@ -299,14 +320,14 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
         if pendingPage != nil {
             if canRead { readPage() }
         } else if webView.url == nil && !webView.isLoading && state != .ready { open() }
-        else if canRead && (state != .ready || (page == .home && awaitingHomeBatch) ||
+        else if canRead && (state != .ready || (page == .home && (awaitingHomeBatch || site == .hanime1)) ||
                             page == .detail) { readPage() }
     }
 
     func deactivate() {
         active = false
-        if page == .detail {
-            webView.configuration.userContentController.removeScriptMessageHandler(forName: "filmRecommendations", contentWorld: .defaultClient)
+        if let pageUpdateHandler {
+            webView.configuration.userContentController.removeScriptMessageHandler(forName: pageUpdateHandler, contentWorld: .defaultClient)
         }
         networkChanges = nil
         retryTask?.cancel()
@@ -320,9 +341,10 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard active, page == .detail, message.name == "filmRecommendations", message.frameInfo.isMainFrame,
-              let current = webView.url, site.isSameFilm(current, as: entry),
+        guard active, message.name == pageUpdateHandler, message.frameInfo.isMainFrame,
+              let current = webView.url, site.allows(current),
               message.body as? String == current.path(percentEncoded: true) else { return }
+        if page == .detail && !site.isSameFilm(current, as: entry) { return }
         readPage()
     }
 
@@ -413,7 +435,7 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
     }
 
     override func committed() {
-        if active, page == .home || page == .detail { readPage() }
+        if active, mainDocumentDenied || page == .home || page == .detail { readPage() }
     }
 
     override func loaded() {
@@ -455,10 +477,9 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
     private func readPage() {
         cancelReading()
         guard active else { return }
-        if site == .hanime1 && mainDocumentDenied {
+        if mainDocumentDenied && (state != .ready || pendingPage != nil) {
             if pendingPage != nil { continuation = .verify }
             else { state = .website }
-            return
         }
         if state == .ready, let current = webView.url, completedPages.contains(current) {
             if pendingPage != nil {
@@ -480,7 +501,23 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
                    let listing = try? JSONDecoder().decode(Listing.self, from: Data(raw.utf8)), !Task.isCancelled {
                     let films = listing.films.filter { self.site.filmID(for: $0.url) != nil }
                     emptyResultPolls = listing.emptyResults == true ? emptyResultPolls + 1 : 0
-                    if self.page == .home, let recommendations = listing.home {
+                    if self.page == .home, self.site == .hanime1, let sections = listing.sections, !sections.isEmpty || listing.empty == true {
+                        let updated: [HomeSection] = sections.compactMap { section in
+                            let cards = section.films.filter { self.site.filmID(for: $0.url) != nil }
+                            guard !cards.isEmpty else { return nil }
+                            return HomeSection(name: section.name, url: section.url.flatMap { self.site.allows($0) ? $0 : nil }, films: cards)
+                        }
+                        if updated != self.sections {
+                            self.sections = updated
+                            var seen = Set<String>()
+                            self.films = updated.flatMap(\.films).filter { seen.insert($0.libraryKey).inserted }
+                        }
+                        self.awaitingHomeBatch = false
+                        self.state = .ready
+                        self.resetRecovery()
+                        return
+                    } else if self.page == .home, let recommendations = listing.home,
+                              !self.mainDocumentDenied || recommendations.found {
                         self.feeds = (listing.feeds ?? []).filter { self.site.allows($0.url) }
                         self.action = listing.searchAction.flatMap { self.site.allows($0) ? $0 : nil }
                         self.field = listing.searchField

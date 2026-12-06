@@ -2,6 +2,71 @@ import XCTest
 
 final class MissAVUITests: XCTestCase {
     @MainActor
+    func testDetailAndPlayerOpenVerificationAndResumeAutomatically() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment["MISSAV_FIXTURE"] = "1"
+        app.launchArguments = ["-library.site", "hanime1", "-library.cardPreviews", "NO"]
+        app.launch()
+        app.tabBars.buttons["发现"].tap()
+        let genre = app.buttons["分类 · 全部"]
+        XCTAssertTrue(genre.waitForExistence(timeout: 12))
+        genre.tap()
+        app.buttons["MMD"].tap()
+        let card = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "MMD 最新上市 第1页")).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 8))
+        card.tap()
+        let confirm = app.webViews.buttons["确认访问"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 10))
+        confirm.tap()
+        XCTAssertTrue(app.staticTexts["色彩样片 C · 完整版"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["站点验证"].waitForNonExistence(timeout: 5))
+        app.buttons.matching(identifier: "播放影片").firstMatch.tap()
+        // A new WebKit process loads the film inside the full-screen player.
+        XCTAssertTrue(confirm.waitForExistence(timeout: 35))
+        confirm.tap()
+        XCTAssertTrue(app.buttons["暂停"].waitForExistence(timeout: 20))
+    }
+
+    @MainActor
+    func testHanimeHomeSectionsAndDiscoveryVerification() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment["MISSAV_FIXTURE"] = "1"
+        app.launchArguments = ["-library.site", "hanime1", "-library.cardPreviews", "NO",
+                               "-AppleLanguages", "(zh-Hans)"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["最新上市"].waitForExistence(timeout: 15))
+        let more = app.buttons["更多3DCG"]
+        if !more.isHittable { app.swipeUp() }
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        more.tap()
+        XCTAssertTrue(app.navigationBars["3DCG"].waitForExistence(timeout: 5))
+        app.navigationBars.buttons.firstMatch.tap()
+        app.tabBars.buttons["发现"].tap()
+        let categories = app.buttons["分类 · 全部"]
+        XCTAssertTrue(categories.waitForExistence(timeout: 12))
+        categories.tap()
+        app.buttons["3DCG"].tap()
+        XCTAssertTrue(app.buttons["分类 · 3DCG"].waitForExistence(timeout: 8))
+        app.buttons["排序"].tap()
+        app.buttons["觀看次數"].tap()
+        let gate = app.webViews.buttons["确认访问"]
+        XCTAssertTrue(gate.waitForExistence(timeout: 10))
+        gate.tap()
+        let sorted = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "3DCG 觀看次數 第1页")).firstMatch
+        XCTAssertTrue(sorted.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.navigationBars["站点验证"].waitForNonExistence(timeout: 5))
+        app.buttons["跳转页数"].tap()
+        let jump = app.alerts.firstMatch
+        jump.textFields.firstMatch.typeText("2")
+        jump.buttons["跳转"].tap()
+        let jumped = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "3DCG 觀看次數 第2页")).firstMatch
+        XCTAssertTrue(jumped.waitForExistence(timeout: 8))
+        let next = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "3DCG 觀看次數 第3页")).firstMatch
+        app.swipeUp()
+        XCTAssertTrue(next.waitForExistence(timeout: 12))
+    }
+
+    @MainActor
     func testHanimeSearchPlaybackAndIndependentResumeAfterRelaunch() throws {
         let app = XCUIApplication()
         app.launchEnvironment["MISSAV_FIXTURE"] = "1"

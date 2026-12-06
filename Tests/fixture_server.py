@@ -1,14 +1,20 @@
 from functools import partial
+from html import escape
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from string import Template
 from urllib.parse import parse_qs, urlsplit
 
 
+def verification_page(body):
+    dialog = '<dialog open>年齡驗證<button onclick="this.parentElement.remove()">确认访问</button></dialog>'
+    return body.replace("</html>", dialog + "</html>")
+
+
 class FixtureHandler(SimpleHTTPRequestHandler):
-    def send_html(self, body):
+    def send_html(self, body, status=200):
         data = body.encode("utf-8")
-        self.send_response(200)
+        self.send_response(status)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -52,14 +58,39 @@ class FixtureHandler(SimpleHTTPRequestHandler):
             keyword = params.get("query", [""])[0]
             if keyword.casefold() not in ("", "color", "色彩") and "tags[]" not in params:
                 return self.send_html('<main class="content-padding-new">沒有找到影片</main>')
-            return self.send_html((folder / "search.html").read_text(encoding="utf-8"))
+            body = (folder / "search.html").read_text(encoding="utf-8")
+            if keyword:
+                return self.send_html(body)
+            genre = params.get("genre", ["全部"])[0]
+            sort = params.get("sort", ["最新上市"])[0]
+            page = params.get("page", ["1"])[0]
+            if not page.isascii() or not page.isdigit() or len(page) > 2 or not 1 <= int(page) <= 3:
+                return self.send_error(404)
+            options = """<form action="search"><select name="genre"><option>3DCG</option><option>MMD</option></select>
+                <select name="sort"><option>最新上市</option><option>觀看次數</option></select>
+                <input name="page" type="number" max="3"></form>"""
+            # The test can jump to any page. Only page 2 advertises a continuation.
+            next_link = '<a href="?page=3">3</a>' if page == "2" else ""
+            pages = f'<nav class="pagination"><a href="?page=1">1</a>{next_link}</nav>'
+            body = body.replace("</main>", options + pages + "</main>")
+            body = body.replace("色彩样片 A", escape(f"{genre} {sort} 第{page}页"))
+            if genre == "MMD":
+                body = body.replace("v=101", "v=103")
+            if page != "1":
+                body = body.replace("v=101", f"v={page}01").replace("v=102", f"v={page}02")
+            if genre == "3DCG" and sort == "觀看次數" and page == "1":
+                return self.send_html(verification_page(body), status=403)
+            return self.send_html(body)
         if url.path == "/hanime/watch":
             film_id = params.get("v", [""])[0]
-            names = {"101": "A", "102": "B"}
+            names = {"101": "A", "102": "B", "103": "C"}
             if film_id not in names:
                 return self.send_error(404)
             template = Template((folder / "watch.html").read_text(encoding="utf-8"))
-            return self.send_html(template.substitute(id=film_id, name=names[film_id]))
+            body = template.substitute(id=film_id, name=names[film_id])
+            if film_id == "103":
+                return self.send_html(verification_page(body), status=403)
+            return self.send_html(body)
         if url.path == "/media/seek.mp4":
             return self.send_test_video()
         if self.path != "/playback-event":
