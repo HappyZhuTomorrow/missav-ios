@@ -26,7 +26,7 @@ struct FilmDetail: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                Button { play(film) } label: {
+                Button(action: play) {
                     Color.black.aspectRatio(16.0 / 9, contentMode: .fit)
                         .overlay { Cover(film: film) }.clipped()
                         .overlay {
@@ -42,7 +42,7 @@ struct FilmDetail: View {
                     Text(film.code).font(.subheadline.monospaced().bold()).foregroundStyle(rose)
                     let resume = library.resumeTime(for: film)
                     HStack {
-                        Button { play(film) } label: {
+                        Button(action: play) {
                             Label(resume > 0 ? "从 \(PlayerPreferences.clock(resume)) 继续" : "播放影片", systemImage: "play.fill")
                                 .frame(maxWidth: .infinity)
                         }.buttonStyle(.glassProminent)
@@ -50,9 +50,7 @@ struct FilmDetail: View {
                             Label(library.contains(film) ? "已收藏" : "收藏", systemImage: library.contains(film) ? "heart.fill" : "heart")
                         }.buttonStyle(.glass)
                     }.controlSize(.large)
-                    EpisodePicker(episodes: page.episodes, current: film) { episode in
-                        play(episode.libraryKey == film.libraryKey ? film : episode)
-                    }
+                    EpisodePicker(episodes: page.episodes, current: film, select: openDetail)
                     Divider()
                     if let metadata = page.metadata {
                         if !metadata.actors.isEmpty { metadataRow("演员", links: metadata.actors) }
@@ -89,9 +87,9 @@ struct FilmDetail: View {
         }
     }
 
-    private func play(_ selected: Film) {
+    private func play() {
         previews.stopAll.send()
-        playerFilm = selected
+        playerFilm = film
     }
 
     @ViewBuilder
