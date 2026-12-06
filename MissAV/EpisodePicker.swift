@@ -3,12 +3,14 @@ import SwiftUI
 struct EpisodePicker: View {
     let episodes: [Film]
     let current: Film
+    let height: CGFloat?
     let select: (Film) -> Void
     @ScaledMetric(relativeTo: .subheadline) private var columnWidth: CGFloat = 145
 
-    init(episodes: [Film], current: Film, select: @escaping (Film) -> Void) {
+    init(episodes: [Film], current: Film, height: CGFloat? = 140, select: @escaping (Film) -> Void) {
         self.episodes = episodes
         self.current = current
+        self.height = height
         self.select = select
     }
 
@@ -26,13 +28,14 @@ struct EpisodePicker: View {
                         }
                         .padding(.trailing, 4)
                     }
+                    .frame(minHeight: 44)
                     .scrollBounceBehavior(.basedOnSize)
                     .onChange(of: episodes.first { $0.libraryKey == currentKey }?.id, initial: true) { _, id in
                         if let id { proxy.scrollTo(id, anchor: .center) }
                     }
                 }
             }
-            .frame(height: 140, alignment: .topLeading)
+            .frame(height: height, alignment: .topLeading)
         }
     }
 

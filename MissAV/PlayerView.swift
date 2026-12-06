@@ -51,7 +51,7 @@ private struct EpisodePlayer: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 screen.clipShape(.rect(cornerRadius: 13))
                                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                episodePicker
+                                EpisodePicker(episodes: episodes, current: film, select: selectEpisode)
                             }
                             ScrollView {
                                 controls
@@ -62,22 +62,16 @@ private struct EpisodePlayer: View {
                     }
                 } else {
                     VStack(spacing: 0) {
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 0) {
-                                header
-                                screen.frame(height: min(geo.size.width * 9 / 16, geo.size.height * 0.46))
-                                    .clipShape(.rect(cornerRadius: 14))
-                                VStack(alignment: .leading, spacing: 5) {
-                                    Text(film.code).font(.caption.monospaced().bold()).foregroundStyle(rose)
-                                    Text(film.title).font(.headline).lineLimit(2)
-                                }
-                                .padding(.horizontal, 18).padding(.top, 14)
-                                episodePicker.padding(.horizontal, 18)
+                        GeometryReader { viewport in
+                            ScrollView {
+                                portraitContent(videoHeight: min(geo.size.width * 9 / 16, geo.size.height * 0.46))
+                                    .frame(minHeight: viewport.size.height, idealHeight: viewport.size.height,
+                                           alignment: .topLeading)
                             }
+                            .scrollBounceBehavior(.basedOnSize)
                         }
-                        .scrollBounceBehavior(.basedOnSize)
                         controls.fixedSize(horizontal: false, vertical: true)
-                            .padding(.horizontal, 10).padding(.vertical, 8)
+                            .padding(.horizontal, 10).padding(.top, 12).padding(.bottom, 8)
                     }
                     .frame(maxWidth: 900)
                     .frame(maxWidth: .infinity)
@@ -107,9 +101,19 @@ private struct EpisodePlayer: View {
         .onDisappear { saveProgress(); if !immersive { session.stop(afterVerification: confirmingSite) } }
     }
 
-    private var episodePicker: some View {
-        EpisodePicker(episodes: episodes, current: film, select: selectEpisode)
-            .padding(.top, episodes.isEmpty ? 0 : 10)
+    private func portraitContent(videoHeight: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            header.fixedSize(horizontal: false, vertical: true)
+            screen.frame(height: videoHeight).clipShape(.rect(cornerRadius: 14))
+            VStack(alignment: .leading, spacing: 5) {
+                Text(film.code).font(.caption.monospaced().bold()).foregroundStyle(rose)
+                Text(film.title).font(.headline).lineLimit(2)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 18).padding(.top, 14)
+            EpisodePicker(episodes: episodes, current: film, height: nil, select: selectEpisode)
+                .padding(.horizontal, 18).padding(.top, episodes.isEmpty ? 0 : 10)
+        }
     }
 
     private func saveProgress() {
