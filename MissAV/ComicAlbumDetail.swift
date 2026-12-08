@@ -42,6 +42,7 @@ struct ComicAlbumDetail: View {
     let book: ComicLink
     @ObservedObject var session: ComicSession
     @EnvironmentObject private var library: FilmLibrary
+    @Environment(\.openReader) private var openReader
     @State private var showingComments = false
 
     var body: some View {
@@ -73,7 +74,7 @@ struct ComicAlbumDetail: View {
                     } else {
                         LazyVStack(spacing: 0) {
                             ForEach(session.chapters) { chapter in
-                                NavigationLink(value: LibraryRoute.comicChapter(book, session.chapters, chapter)) {
+                                Button { openReader(.chapter(book, session.chapters, chapter)) } label: {
                                     HStack {
                                         Text(chapter.name).foregroundStyle(.primary)
                                         Spacer()
@@ -97,7 +98,7 @@ struct ComicAlbumDetail: View {
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
                 if let chapter = resume ?? session.chapters.first {
-                    NavigationLink(value: LibraryRoute.comicChapter(book, session.chapters, chapter)) {
+                    Button { openReader(.chapter(book, session.chapters, chapter)) } label: {
                         Label(resume == nil ? "开始阅读" : "继续阅读", systemImage: "book.fill")
                             .frame(maxWidth: .infinity)
                     }.buttonStyle(.glassProminent)

@@ -104,19 +104,34 @@ enum LibraryRoute: Hashable {
     case history
     case searchResults(Site, String)
     case comicAlbum(ComicLink)
-    case comicChapter(ComicLink, [ComicLink], ComicLink)
     case comicCategory(CatalogLink)
-    case comic(URL, ComicBookmark?)
+    case randomComic(URL)
     case detail(Film)
     case collection(CatalogLink)
     case directory(CatalogLink, CatalogPage)
 
     var isDetail: Bool {
         switch self {
-        case .detail, .comicAlbum, .comic(_, nil): true
+        case .detail, .comicAlbum, .randomComic: true
         default: false
         }
     }
+}
+
+enum ComicReaderRequest: Identifiable {
+    case chapter(ComicLink, [ComicLink], ComicLink)
+    case resume(ComicBookmark)
+
+    var id: URL {
+        switch self {
+        case .chapter(_, _, let chapter): chapter.url
+        case .resume(let mark): mark.chapter.url
+        }
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var openReader: (ComicReaderRequest) -> Void = { _ in }
 }
 
 struct LibraryPage<Content: View>: View {
@@ -125,6 +140,8 @@ struct LibraryPage<Content: View>: View {
     @EnvironmentObject private var library: FilmLibrary
     @EnvironmentObject private var previews: CardPreviewSelection
     @State private var path: [LibraryRoute] = []
+    @State private var reader: ComicReaderRequest?
+    @State private var albumAfterReading: ComicLink?
 
     private func push(_ route: LibraryRoute) {
         path.append(route)
@@ -142,12 +159,10 @@ struct LibraryPage<Content: View>: View {
                         SiteSearchResults(site: site, keyword: term, script: library.searchScript, openDetail: { push(.detail($0)) })
                     case .comicAlbum(let book):
                         ComicBrowser(book.url, title: book.name, book: book)
-                    case .comicChapter(let book, let chapters, let chapter):
-                        ComicBrowser(chapter.readerURL, title: chapter.name, book: book, chapters: chapters)
                     case .comicCategory(let category):
                         ComicBrowser(category.url, title: category.name)
-                    case .comic(let url, let bookmark):
-                        ComicBrowser(url, title: bookmark?.book.name ?? "漫画", bookmark: bookmark)
+                    case .randomComic(let url):
+                        ComicBrowser(url, title: "漫画")
                     case .detail(let film):
                         FilmDetail(film: film, openDetail: { push(.detail($0)) }, openCollection: { push(.collection($0)) })
                     case .collection(let link):
@@ -158,6 +173,31 @@ struct LibraryPage<Content: View>: View {
                         DirectoryListing(link: link, page: page)
                     }
                 }
+        }
+        .environment(\.openReader, { request in
+            previews.stopAll.send()
+            reader = request
+        })
+        .fullScreenCover(item: $reader, onDismiss: {
+            if let albumAfterReading {
+                push(.comicAlbum(albumAfterReading))
+                self.albumAfterReading = nil
+            }
+        }) { request in
+            NavigationStack {
+                switch request {
+                case .chapter(let book, let chapters, let chapter):
+                    ComicBrowser(chapter.readerURL, title: chapter.name, book: book, chapters: chapters,
+                                 closeReader: { reader = nil })
+                case .resume(let mark):
+                    ComicBrowser(mark.chapter.readerURL, title: mark.book.name, bookmark: mark,
+                                 closeReader: { reader = nil }, showReaderAlbum: { book in
+                                     albumAfterReading = book
+                                     reader = nil
+                                 })
+                }
+            }
+            .tint(rose).preferredColorScheme(.dark)
         }
         .onChange(of: path) { previews.stopAll.send() }
         .onChange(of: path.last?.isDetail == true, initial: true) { _, active in detailChanged(active) }

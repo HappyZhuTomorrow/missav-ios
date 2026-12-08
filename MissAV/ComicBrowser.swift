@@ -36,21 +36,24 @@ struct ComicDiscoverView: View {
 struct ComicBrowser: View {
     @EnvironmentObject private var library: FilmLibrary
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openReader) private var openReader
     @StateObject private var session: ComicSession
     @State private var choosingChapter = false
     @State private var scrubPage: Double?
     let title: String
     let homeSite: Binding<Site>?
-    let openedFromAlbum: Bool
+    let closeReader: (() -> Void)?
+    let showReaderAlbum: ((ComicLink) -> Void)?
 
     init(_ url: URL, title: String, bookmark: ComicBookmark? = nil, book: ComicLink? = nil,
-         chapters: [ComicLink] = [], homeSite: Binding<Site>? = nil, fallback: URL? = nil) {
+         chapters: [ComicLink] = [], homeSite: Binding<Site>? = nil, fallback: URL? = nil,
+         closeReader: (() -> Void)? = nil, showReaderAlbum: ((ComicLink) -> Void)? = nil) {
         _session = StateObject(wrappedValue: ComicSession(url: bookmark?.book.url ?? url, book: book ?? bookmark?.book,
                                                         chapters: chapters, resumeChapter: bookmark?.chapter, fallback: fallback))
         self.title = title
         self.homeSite = homeSite
-        openedFromAlbum = bookmark == nil && !chapters.isEmpty
+        self.closeReader = closeReader
+        self.showReaderAlbum = showReaderAlbum
     }
 
     var body: some View {
@@ -59,6 +62,7 @@ struct ComicBrowser: View {
             ink.ignoresSafeArea()
             if !session.showingVerification {
                 SiteView(webView: session.webView)
+                    .accessibilityIdentifier(reading ? "comicReaderPages" : "comicSource")
                     .opacity(reading ? 1 : 0).allowsHitTesting(reading).accessibilityHidden(!reading)
                     .ignoresSafeArea(.container, edges: reading ? .vertical : [])
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: reading)
@@ -71,7 +75,14 @@ struct ComicBrowser: View {
                 case .listing, .empty:
                     if let doc = session.document { listing(doc) }
                 case .album:
-                    if let book = session.book { ComicAlbumDetail(book: book, session: session) }
+                    if let book = session.book {
+                        if let closeReader {
+                            ProgressView().onAppear {
+                                if let showReaderAlbum { showReaderAlbum(book) }
+                                else { closeReader() }
+                            }
+                        } else { ComicAlbumDetail(book: book, session: session) }
+                    }
                 case .age:
                     if let message = session.ageMessage {
                         LoadError(message: message, retry: session.retry)
@@ -111,6 +122,12 @@ struct ComicBrowser: View {
         .toolbar(reading && !session.readerControlsVisible ? .hidden : .visible, for: .navigationBar)
         .statusBarHidden(reading && !session.readerControlsVisible)
         .toolbar {
+            if let closeReader {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("返回", systemImage: "chevron.backward", action: closeReader)
+                        .labelStyle(.iconOnly).tint(.primary)
+                }
+            }
             if let homeSite {
                 ToolbarItem(placement: .principal) { SitePicker(site: homeSite) }
             }
@@ -118,7 +135,7 @@ struct ComicBrowser: View {
                 Button("刷新", systemImage: "arrow.clockwise", action: session.retry)
             }
         }
-        .toolbar(reading ? .hidden : (session.document?.kind == .album ? .visible : .automatic), for: .tabBar)
+        .toolbar(closeReader != nil ? .hidden : (session.document?.kind == .album ? .visible : .automatic), for: .tabBar)
         .onAppear { session.activate(library) }
         .onDisappear { if !session.showingVerification { session.deactivate() } }
         .onChange(of: session.document?.url) { _, _ in scrubPage = nil; choosingChapter = false }
@@ -160,7 +177,7 @@ struct ComicBrowser: View {
                       jump: { if let url = doc.controls?.url(forPage: $0) { session.replaceListing(with: url) } }) {
             VStack(alignment: .leading, spacing: 18) {
                 if homeSite != nil, doc.url.path == session.entry.path, library.remembersHistory, let last = library.comicHistory.first {
-                    NavigationLink(value: LibraryRoute.comic(last.chapter.readerURL, last)) {
+                    Button { openReader(.resume(last)) } label: {
                         VStack(alignment: .leading) {
                             Label("继续阅读", systemImage: "bookmark").font(.headline)
                             Text(last.book.name).lineLimit(1)
@@ -174,7 +191,7 @@ struct ComicBrowser: View {
                 if let random = doc.random, Site.jmcomic.allows(random) {
                     let id = ComicLink(url: random, name: "").number(in: "album")
                     let listed = doc.books?.first { $0.id == id }
-                    NavigationLink(value: listed.map(LibraryRoute.comicAlbum) ?? .comic(random, nil)) {
+                    NavigationLink(value: listed.map(LibraryRoute.comicAlbum) ?? .randomComic(random)) {
                         Label("随便看", systemImage: "shuffle")
                     }.buttonStyle(.bordered)
                 }
@@ -211,14 +228,14 @@ struct ComicBrowser: View {
                 Text("第 \(Int(scrubPage ?? Double(current))) / \(count) 页").monospacedDigit()
                 Spacer()
                 if let index, session.chapters.indices.contains(index + 1) {
-                    if !openedFromAlbum, let book = session.book {
-                        NavigationLink("目录", value: LibraryRoute.comicAlbum(book))
+                    if let showReaderAlbum, let book = session.book {
+                        Button("目录") { showReaderAlbum(book) }
                     }
                     Button("下一话", action: session.advanceChapter)
-                } else if openedFromAlbum {
-                    Button("目录") { dismiss() }
-                } else if let book = session.book {
-                    NavigationLink("目录", value: LibraryRoute.comicAlbum(book))
+                } else if let showReaderAlbum, let book = session.book {
+                    Button("目录") { showReaderAlbum(book) }
+                } else if let closeReader {
+                    Button("目录", action: closeReader)
                 }
             }
             if count > 1 {

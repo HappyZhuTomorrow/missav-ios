@@ -2,6 +2,57 @@ import XCTest
 
 final class MissAVUITests: XCTestCase {
     @MainActor
+    func testReadingKeepsDockHiddenAndChapterHeaderResizesSheet() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment["MISSAV_FIXTURE"] = "1"
+        app.launchArguments = ["-library.startupSite", "jmcomic", "-library.remembersHistory", "YES"]
+        app.launch()
+        let book = app.buttons["城市漫步"]
+        XCTAssertTrue(book.waitForExistence(timeout: 10))
+        book.tap()
+        let dock = app.tabBars.firstMatch
+        XCTAssertTrue(dock.isHittable)
+        let read = app.buttons.matching(NSPredicate(format: "label IN %@", ["开始阅读", "继续阅读"])).firstMatch
+        XCTAssertTrue(read.waitForExistence(timeout: 10))
+        read.tap()
+
+        let pages = app.webViews["comicReaderPages"]
+        func revealControls() {
+            XCTAssertTrue(pages.waitForExistence(timeout: 10))
+            XCTAssertFalse(dock.exists && dock.isHittable)
+            pages.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            XCTAssertTrue(app.buttons["选章"].waitForExistence(timeout: 5))
+            XCTAssertFalse(dock.exists && dock.isHittable)
+        }
+        revealControls()
+        app.buttons["选章"].tap()
+        let header = app.staticTexts["chapterSheetHeader"]
+        XCTAssertTrue(header.waitForExistence(timeout: 5))
+        let halfY = header.frame.midY
+        app.descendants(matching: .any).matching(identifier: "chapterSheetList").firstMatch.swipeUp()
+        XCTAssertEqual(header.frame.midY, halfY, accuracy: 8)
+        let handle = header.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        handle.press(forDuration: 0.1, thenDragTo: handle.withOffset(CGVector(dx: 0, dy: -halfY * 0.7)))
+        XCTAssertLessThan(header.frame.midY, halfY - 40)
+        app.buttons["完成"].tap()
+
+        app.buttons["刷新"].tap()
+        XCTAssertTrue(app.buttons["选章"].waitForNonExistence(timeout: 5))
+        revealControls()
+        app.buttons["返回"].tap()
+        XCTAssertTrue(app.navigationBars["漫画详情"].waitForExistence(timeout: 5))
+        XCTAssertTrue(dock.isHittable)
+        app.navigationBars["漫画详情"].buttons.element(boundBy: 0).tap()
+        let resume = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "继续阅读")).firstMatch
+        XCTAssertTrue(resume.waitForExistence(timeout: 10))
+        resume.tap()
+        revealControls()
+        app.buttons["目录"].tap()
+        XCTAssertTrue(app.navigationBars["漫画详情"].waitForExistence(timeout: 10))
+        XCTAssertTrue(dock.isHittable)
+    }
+
+    @MainActor
     func testComicOrderAndPeriodSurvivePaging() throws {
         let app = XCUIApplication()
         app.launchEnvironment["MISSAV_FIXTURE"] = "1"

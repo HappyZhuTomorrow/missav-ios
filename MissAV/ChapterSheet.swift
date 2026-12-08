@@ -1,31 +1,22 @@
 import SwiftUI
+import UIKit
 
 struct ChapterSheet: View {
     let chapters: [ComicLink]
     let currentID: String?
     let select: (ComicLink) -> Void
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.verticalSizeClass) private var heightClass
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var expanded = false
+    @State private var detent: PresentationDetent = .medium
 
     var body: some View {
         VStack(spacing: 0) {
             ZStack(alignment: .trailing) {
-                VStack(spacing: 7) {
-                    Capsule().fill(.secondary).frame(width: 36, height: 5).accessibilityHidden(true)
-                    Text("选章").font(.headline)
-                }
-                .padding(.top, 8).padding(.bottom, 12)
-                .frame(maxWidth: .infinity).contentShape(Rectangle())
-                .gesture(DragGesture(coordinateSpace: .global).onEnded { drag in
-                    let dy = drag.translation.height
-                    guard abs(dy) > 24, abs(dy) > abs(drag.translation.width) else { return }
-                    if dy > 0 && !expanded { dismiss() }
-                    else { resize(dy < 0) }
-                })
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityAdjustableAction { resize($0 == .increment) }
+                Text("选章").font(.headline)
+                    .padding(.vertical, 14)
+                    .frame(maxWidth: .infinity).contentShape(Rectangle())
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("chapterSheetHeader")
+                    .accessibilityAdjustableAction { detent = $0 == .increment ? .large : .medium }
                 Button("完成") { dismiss() }.buttonStyle(.glass).padding(.trailing, 16)
             }
             Divider()
@@ -42,15 +33,36 @@ struct ChapterSheet: View {
                     }.id(chapter.id)
                 }
                 .onAppear { if let currentID { proxy.scrollTo(currentID, anchor: .center) } }
+                .accessibilityIdentifier("chapterSheetList")
             }
         }
-        .presentationDetents([expanded || heightClass == .compact ? .large : .medium])
+        .background(ChapterScrollBehavior().allowsHitTesting(false).accessibilityHidden(true))
+        .presentationDetents([.medium, .large], selection: $detent)
         .presentationContentInteraction(.scrolls)
-        .presentationDragIndicator(.hidden)
-        .interactiveDismissDisabled()
+        .presentationDragIndicator(.visible)
+    }
+}
+
+// Keep list-edge swipes on the list. The sheet's own pan recognizer tracks the header and grabber.
+private struct ChapterScrollBehavior: UIViewControllerRepresentable {
+    final class Controller: UIViewController {
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            configureSheet()
+        }
+
+        func configureSheet() {
+            var ancestor = parent
+            while let controller = ancestor {
+                if let sheet = controller.presentationController as? UISheetPresentationController {
+                    sheet.prefersScrollingExpandsWhenScrolledToEdge = false
+                    return
+                }
+                ancestor = controller.parent
+            }
+        }
     }
 
-    private func resize(_ grow: Bool) {
-        withAnimation(reduceMotion ? nil : .snappy) { expanded = grow }
-    }
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ controller: Controller, context: Context) { controller.configureSheet() }
 }
