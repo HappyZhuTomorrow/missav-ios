@@ -1,30 +1,80 @@
 import SwiftUI
 
+struct ComicDiscoverView: View {
+    private let categories = [
+        ("同人志", "doujin", "pencil.and.outline"),
+        ("单行本", "single", "book.closed"),
+        ("短篇", "short", "doc.text"),
+        ("韩漫", "hanman", "rectangle.portrait"),
+        ("美漫", "meiman", "square.grid.2x2"),
+        ("其他漫画", "another", "books.vertical")
+    ]
+
+    var body: some View {
+        let albums = Site.jmcomic.home.appending(component: "albums")
+        List {
+            Section {
+                category("全部作品", url: albums, icon: "square.grid.3x3")
+            }
+            Section("分类浏览") {
+                ForEach(categories, id: \.1) { name, path, icon in
+                    category(name, url: albums.appending(component: path), icon: icon)
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .navigationTitle("发现")
+    }
+
+    private func category(_ name: String, url: URL, icon: String) -> some View {
+        NavigationLink(value: LibraryRoute.comicCategory(CatalogLink(name: name, url: url))) {
+            Label(name, systemImage: icon)
+        }
+    }
+}
+
 struct ComicBrowser: View {
     @EnvironmentObject private var library: FilmLibrary
     @StateObject private var session: ComicSession
     @State private var jumpPage = 1
     @State private var showPages = false
     let title: String
-    let isHome: Bool
+    let homeSite: Binding<Site>?
 
-    init(_ url: URL, title: String, bookmark: ComicBookmark? = nil, isHome: Bool = false) {
+    init(_ url: URL, title: String, bookmark: ComicBookmark? = nil, homeSite: Binding<Site>? = nil) {
         _session = StateObject(wrappedValue: ComicSession(url: url, bookmark: bookmark))
         self.title = title
-        self.isHome = isHome
+        self.homeSite = homeSite
     }
 
     var body: some View {
         ZStack {
-            // Keep the same WebKit document mounted while switching to the native catalog or back to verification.
-            let native = session.document?.kind == .listing || session.document?.kind == .album
+            ink.ignoresSafeArea()
+            let showWebSurface = session.document?.kind == .reader || session.showingVerification
             SiteView(webView: session.webView)
-                .opacity(native ? 0 : 1).allowsHitTesting(!native).accessibilityHidden(native)
+                .opacity(showWebSurface ? 1 : 0).allowsHitTesting(showWebSurface).accessibilityHidden(!showWebSurface)
             if let error = session.failure {
-                LoadError(message: error) { session.visit(session.webView.url ?? session.entry) }.background(ink)
-            } else if let doc = session.document {
-                if doc.kind == .listing { listing(doc) }
-                if doc.kind == .album, let book = session.book { album(book) }
+                LoadError(message: error, retry: session.retry).background(ink)
+            } else {
+                switch session.document?.kind {
+                case .listing:
+                    if let doc = session.document { listing(doc) }
+                case .album:
+                    if let book = session.book { album(book) }
+                case .verification:
+                    if !session.showingVerification {
+                        ContentUnavailableView {
+                            Label("需要站点验证", systemImage: "person.badge.shield.checkmark")
+                        } actions: {
+                            Button("打开站点验证") { session.showingVerification = true }.buttonStyle(.borderedProminent)
+                        }
+                    }
+                case .empty:
+                    ContentUnavailableView("没有找到漫画", systemImage: "books.vertical")
+                case .reader: EmptyView()
+                default:
+                    ProgressView("正在读取漫画").frame(maxWidth: .infinity, maxHeight: .infinity).background(ink)
+                }
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -32,18 +82,23 @@ struct ComicBrowser: View {
                 readerBar(doc, count: count)
             }
         }
-        .navigationTitle(session.document?.kind == .album ? session.book?.name ?? title : title)
+        .navigationTitle(navigationTitle)
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(session.canGoBack)
         .toolbar {
+            if let homeSite, !session.canGoBack, session.document?.kind != .reader, session.document?.kind != .verification {
+                ToolbarItem(placement: .principal) { SitePicker(site: homeSite) }
+            }
             if session.canGoBack {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("返回", systemImage: "chevron.backward") { session.webView.goBack() }
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
-                Button("刷新", systemImage: "arrow.clockwise") {
-                    if session.webView.url != nil { session.webView.reload() } else { session.open() }
+                if session.showingVerification {
+                    Button("关闭验证") { session.showingVerification = false }
+                } else {
+                    Button("刷新", systemImage: "arrow.clockwise", action: session.retry)
                 }
             }
         }
@@ -63,10 +118,22 @@ struct ComicBrowser: View {
         }
     }
 
+    private var navigationTitle: String {
+        if let doc = session.document {
+            if doc.kind == .reader {
+                let id = ComicLink(url: doc.url, name: "").number(in: "photo")
+                return session.chapters.first { $0.id == id }?.name ?? session.book?.name ?? "阅读"
+            }
+            if doc.kind == .album { return session.book?.name ?? title }
+            if doc.kind == .verification { return "站点验证" }
+        }
+        return title
+    }
+
     private func listing(_ doc: ComicDocument) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                if isHome, doc.url.path == session.entry.path, library.remembersHistory, let last = library.comicHistory.first {
+                if homeSite != nil, doc.url.path == session.entry.path, library.remembersHistory, let last = library.comicHistory.first {
                     NavigationLink(value: LibraryRoute.comic(last.chapter.readerURL, last)) {
                         VStack(alignment: .leading) {
                             Label("继续阅读", systemImage: "bookmark").font(.headline)
@@ -74,6 +141,9 @@ struct ComicBrowser: View {
                             Text(last.label).font(.caption).foregroundStyle(.secondary)
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }.buttonStyle(.bordered)
+                }
+                if homeSite != nil, doc.url.path == session.entry.path {
+                    Text("禁漫天堂首页作品").font(.title2.bold()).accessibilityAddTraits(.isHeader)
                 }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 118, maximum: 200), spacing: 12, alignment: .top)], spacing: 18) {
                     ForEach(doc.books ?? []) { book in

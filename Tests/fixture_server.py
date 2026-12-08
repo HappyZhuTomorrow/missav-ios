@@ -61,7 +61,7 @@ class FixtureHandler(SimpleHTTPRequestHandler):
         params = parse_qs(url.query)
         folder = Path(self.directory, "hanime")
         if url.path.startswith("/jm/"):
-            return self.send_comic(url.path)
+            return self.send_comic(url.path, params)
         if url.path == "/hanime/search":
             keyword = params.get("query", [""])[0]
             if keyword.casefold() not in ("", "color", "色彩") and "tags[]" not in params:
@@ -111,7 +111,14 @@ class FixtureHandler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(event)
 
-    def send_comic(self, path):
+    def send_comic(self, path, params):
+        category = path.removeprefix("/jm/albums/")
+        if path.startswith("/jm/albums/") and category in ("doujin", "single", "short", "hanman", "meiman", "another"):
+            page = params.get("page", ["1"])[0]
+            book = "82" if page == "1" else "41"
+            next_link = '<a rel="next" href="?page=2">下一页</a>' if page == "1" else ""
+            return self.send_html(f'<main class="thumb-overlay-albums"><a href="/jm/album/{book}">'
+                                  f'<img alt="{category} 样本 {book}" src="/poster.svg"></a></main>{next_link}')
         if path in ("/jm/", "/jm/albums", "/jm/search/photos"):
             return self.send_html("""<main class="thumb-overlay-albums">
                 <a href="/jm/album/82"><img alt="城市漫步" src="/poster.svg"></a>
@@ -127,7 +134,9 @@ class FixtureHandler(SimpleHTTPRequestHandler):
             pages = "".join(f'<div class="scramble-page"><img data-page="{n}" '
                             f'alt="测试页 {n + 1}" src="/poster.svg" width="300" height="900"></div>' for n in range(4))
             return self.send_html('<meta name="viewport" content="width=device-width, initial-scale=1">'
-                                  '<div class="scramble-page thewayhome"><img src="/poster.svg"></div>' + pages)
+                                  '<header>网站导航</header><main style="max-width:450px;margin:40px auto">'
+                                  '<div class="scramble-page thewayhome"><img src="/poster.svg"></div>'
+                                  + pages + '<aside>推荐</aside></main><footer>评论</footer>')
         return self.send_error(404)
 
 

@@ -50,8 +50,7 @@ private struct SiteTabs: View {
                 tabPage { open in
                     if let catalog { HomeView(catalog: catalog, site: $site, openDetail: open) }
                     else {
-                        ComicBrowser(site.home, title: "首页", isHome: true)
-                            .toolbar { ToolbarItem(placement: .principal) { SitePicker(site: $site) } }
+                        ComicBrowser(site.home, title: "首页", homeSite: $site)
                     }
                 }
             }
@@ -59,7 +58,7 @@ private struct SiteTabs: View {
                 tabPage { open in
                     if site == .hanime1 { HanimeDiscoverView(openDetail: open) }
                     else if let catalog { DiscoverView(catalog: catalog) }
-                    else { ComicBrowser(site.home.appending(component: "albums"), title: "发现") }
+                    else { ComicDiscoverView() }
                 }
             }
             Tab("收藏", systemImage: "heart", value: .favorites) {
@@ -133,6 +132,7 @@ private struct SiteTabs: View {
 }
 
 enum LibraryRoute: Hashable {
+    case comicCategory(CatalogLink)
     case comic(URL, ComicBookmark?)
     case detail(Film)
     case collection(CatalogLink)
@@ -156,6 +156,8 @@ private struct LibraryPage<Content: View>: View {
                 .background(ink.ignoresSafeArea())
                 .navigationDestination(for: LibraryRoute.self) { route in
                     switch route {
+                    case .comicCategory(let category):
+                        ComicBrowser(category.url, title: category.name)
                     case .comic(let url, let bookmark):
                         ComicBrowser(url, title: bookmark?.book.name ?? "漫画", bookmark: bookmark)
                     case .detail(let film):

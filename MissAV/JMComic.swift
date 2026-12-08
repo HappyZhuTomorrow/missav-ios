@@ -39,7 +39,7 @@ struct ComicBookmark: Hashable, Codable, Identifiable {
 }
 
 struct ComicDocument: Decodable {
-    enum Kind: String, Decodable { case web, listing, album, reader }
+    enum Kind: String, Decodable { case pending, verification, empty, listing, album, reader }
     let kind: Kind
     let url: URL
     var title: String?
@@ -56,22 +56,25 @@ final class ComicSession: WebSession, ObservableObject, WKScriptMessageHandler {
     @Published private(set) var document: ComicDocument?
     @Published private(set) var canGoBack = false
     @Published private(set) var failure: String?
+    @Published var showingVerification = false
     private(set) var book: ComicLink?
     private(set) var chapters: [ComicLink] = []
     private var startedReading = false
     private var attached = false
+    private var contentTimeout: Task<Void, Never>?
+    private var requestedURL: URL
     private weak var library: FilmLibrary?
 
     init(url: URL, bookmark: ComicBookmark?) {
+        requestedURL = url
         book = bookmark?.book
         chapters = bookmark.map { [$0.chapter] } ?? []
         super.init(entry: url)
         if let file = Bundle.main.url(forResource: "JMComic", withExtension: "js"),
            let js = try? String(contentsOf: file, encoding: .utf8) {
             webView.configuration.userContentController.addUserScript(WKUserScript(
-                source: js, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+                source: js, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient))
         }
-        webView.allowsBackForwardNavigationGestures = true
     }
 
     func activate(_ library: FilmLibrary) {
@@ -80,17 +83,27 @@ final class ComicSession: WebSession, ObservableObject, WKScriptMessageHandler {
         self.library = library
         webView.configuration.userContentController.add(self, contentWorld: .defaultClient, name: "jmComic")
         if webView.url == nil { open() }
-        else { Task { _ = try? await evaluate("window.jmReader?.refresh()") } }
+        else {
+            if document == nil || document?.kind == .pending { awaitContent() }
+            Task { _ = try? await evaluate("window.jmReader?.refresh()") }
+        }
     }
 
     func deactivate() {
         attached = false
+        cancelTimeout()
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "jmComic", contentWorld: .defaultClient)
     }
 
     func visit(_ url: URL) {
         guard site.allows(url) else { return }
+        requestedURL = url
         load(URLRequest(url: url))
+    }
+
+    func retry() {
+        if let url = webView.url, url == requestedURL { webView.reload() }
+        else { visit(requestedURL) }
     }
 
     func visitBook(_ link: ComicLink) {
@@ -101,14 +114,40 @@ final class ComicSession: WebSession, ObservableObject, WKScriptMessageHandler {
     }
 
     override func began() {
+        cancelTimeout()
         failure = nil
+        showingVerification = false
         document = nil
         startedReading = false
     }
 
-    override func committed() { canGoBack = webView.canGoBack }
+    override func committed() {
+        canGoBack = webView.canGoBack
+        if let url = webView.url { requestedURL = url }
+        awaitContent()
+    }
     override func loaded() { canGoBack = webView.canGoBack }
-    override func failed(_ description: String) { failure = description }
+    override func failed(_ description: String) {
+        cancelTimeout()
+        showingVerification = false
+        document = nil
+        failure = description
+    }
+
+    private func cancelTimeout() {
+        contentTimeout?.cancel()
+        contentTimeout = nil
+    }
+
+    private func awaitContent() {
+        guard attached, contentTimeout == nil else { return }
+        contentTimeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            guard let self else { return }
+            self.failure = "暂时读不到这个页面的漫画内容，请重新载入。"
+            self.contentTimeout = nil
+        }
+    }
 
     func jump(to page: Int) {
         guard page >= 1, page <= document?.count ?? 0 else { return }
@@ -120,6 +159,13 @@ final class ComicSession: WebSession, ObservableObject, WKScriptMessageHandler {
               let json = message.body as? String,
               var incoming = try? JSONDecoder().decode(ComicDocument.self, from: Data(json.utf8)),
               site.allows(incoming.url), incoming.url == webView.url else { return }
+        if incoming.kind == .pending {
+            awaitContent()
+        } else {
+            cancelTimeout()
+            failure = nil
+        }
+        if incoming.kind != .verification { showingVerification = false }
         switch incoming.kind {
         case .listing:
             incoming.books = incoming.books?.filter { $0.number(in: "album") != nil }
@@ -144,7 +190,7 @@ final class ComicSession: WebSession, ObservableObject, WKScriptMessageHandler {
                     library.recordComic(ComicBookmark(book: book, chapter: chapter, position: position))
                 }
             }
-        case .web: break
+        case .pending, .empty, .verification: break
         }
         document = incoming
         canGoBack = webView.canGoBack
