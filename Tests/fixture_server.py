@@ -60,6 +60,8 @@ class FixtureHandler(SimpleHTTPRequestHandler):
         url = urlsplit(self.path)
         params = parse_qs(url.query)
         folder = Path(self.directory, "hanime")
+        if url.path.startswith("/jm/"):
+            return self.send_comic(url.path)
         if url.path == "/hanime/search":
             keyword = params.get("query", [""])[0]
             if keyword.casefold() not in ("", "color", "色彩") and "tags[]" not in params:
@@ -108,6 +110,25 @@ class FixtureHandler(SimpleHTTPRequestHandler):
         self.send_header("Content-Length", str(len(event)))
         self.end_headers()
         self.wfile.write(event)
+
+    def send_comic(self, path):
+        if path in ("/jm/", "/jm/albums", "/jm/search/photos"):
+            return self.send_html("""<main class="thumb-overlay-albums">
+                <a href="/jm/album/82"><img alt="城市漫步" src="/poster.svg"></a>
+                <a href="/jm/album/41"><img alt="山顶" src="/poster.svg"></a></main>""")
+        if path == "/jm/album/82":
+            return self.send_html("""<h1 id="book-name">城市漫步</h1><div class="episode">
+                <a href="/jm/photo/97"><h3>第一话 河边</h3></a>
+                <a href="/jm/photo/53"><h3>第二话 广场</h3></a></div>""")
+        if path == "/jm/album/41":
+            return self.send_html("""<h1 id="book-name">山顶</h1>
+                <div class="read-block"><a href="/jm/photo/41">开始阅读</a></div>""")
+        if path in ("/jm/photo/97", "/jm/photo/53", "/jm/photo/41"):
+            pages = "".join(f'<div class="scramble-page"><img data-page="{n}" '
+                            f'alt="测试页 {n + 1}" src="/poster.svg" width="300" height="900"></div>' for n in range(4))
+            return self.send_html('<meta name="viewport" content="width=device-width, initial-scale=1">'
+                                  '<div class="scramble-page thewayhome"><img src="/poster.svg"></div>' + pages)
+        return self.send_error(404)
 
 
 if __name__ == "__main__":

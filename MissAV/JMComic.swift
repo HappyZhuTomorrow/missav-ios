@@ -1,0 +1,152 @@
+import SwiftUI
+import WebKit
+
+struct ComicLink: Hashable, Codable, Identifiable {
+    let url: URL
+    let name: String
+    var cover: URL? = nil
+
+    func number(in section: String) -> String? {
+        guard Site.jmcomic.allows(url) else { return nil }
+        var parts = Array(url.pathComponents.dropFirst())
+        if url.host == "localhost", parts.first == "jm" { parts.removeFirst() }
+        guard parts.count >= 2, parts[0] == section, !parts[1].isEmpty,
+              parts[1].utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
+        return parts[1]
+    }
+
+    var id: String { number(in: "album") ?? number(in: "photo") ?? url.absoluteString }
+    var readerURL: URL {
+        var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)!
+        var query = (parts.queryItems ?? []).filter { $0.name != "read_mode" }
+        query.append(URLQueryItem(name: "read_mode", value: "read-by-full"))
+        parts.queryItems = query
+        return parts.url ?? url
+    }
+}
+
+struct ComicPosition: Hashable, Codable {
+    let page: Int
+    let fraction: Double
+}
+
+struct ComicBookmark: Hashable, Codable, Identifiable {
+    let book: ComicLink
+    let chapter: ComicLink
+    let position: ComicPosition
+    var id: String { book.id }
+    var label: String { "\(chapter.name) · 第 \(position.page) 页" }
+}
+
+struct ComicDocument: Decodable {
+    enum Kind: String, Decodable { case web, listing, album, reader }
+    let kind: Kind
+    let url: URL
+    var title: String?
+    var books: [ComicLink]?
+    var chapters: [ComicLink]?
+    var next: URL?
+    var count: Int?
+    var position: ComicPosition?
+    var tracking: Bool?
+}
+
+@MainActor
+final class ComicSession: WebSession, ObservableObject, WKScriptMessageHandler {
+    @Published private(set) var document: ComicDocument?
+    @Published private(set) var canGoBack = false
+    @Published private(set) var failure: String?
+    private(set) var book: ComicLink?
+    private(set) var chapters: [ComicLink] = []
+    private var startedReading = false
+    private var attached = false
+    private weak var library: FilmLibrary?
+
+    init(url: URL, bookmark: ComicBookmark?) {
+        book = bookmark?.book
+        chapters = bookmark.map { [$0.chapter] } ?? []
+        super.init(entry: url)
+        if let file = Bundle.main.url(forResource: "JMComic", withExtension: "js"),
+           let js = try? String(contentsOf: file, encoding: .utf8) {
+            webView.configuration.userContentController.addUserScript(WKUserScript(
+                source: js, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+        }
+        webView.allowsBackForwardNavigationGestures = true
+    }
+
+    func activate(_ library: FilmLibrary) {
+        guard !attached else { return }
+        attached = true
+        self.library = library
+        webView.configuration.userContentController.add(self, contentWorld: .defaultClient, name: "jmComic")
+        if webView.url == nil { open() }
+        else { Task { _ = try? await evaluate("window.jmReader?.refresh()") } }
+    }
+
+    func deactivate() {
+        attached = false
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "jmComic", contentWorld: .defaultClient)
+    }
+
+    func visit(_ url: URL) {
+        guard site.allows(url) else { return }
+        load(URLRequest(url: url))
+    }
+
+    func visitBook(_ link: ComicLink) {
+        guard link.number(in: "album") != nil else { return }
+        book = link
+        chapters = []
+        visit(link.url)
+    }
+
+    override func began() {
+        failure = nil
+        document = nil
+        startedReading = false
+    }
+
+    override func committed() { canGoBack = webView.canGoBack }
+    override func loaded() { canGoBack = webView.canGoBack }
+    override func failed(_ description: String) { failure = description }
+
+    func jump(to page: Int) {
+        guard page >= 1, page <= document?.count ?? 0 else { return }
+        Task { _ = try? await evaluate("window.jmReader?.jump(\(page))") }
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard attached, hasCommittedDocument, message.frameInfo.isMainFrame,
+              let json = message.body as? String,
+              var incoming = try? JSONDecoder().decode(ComicDocument.self, from: Data(json.utf8)),
+              site.allows(incoming.url), incoming.url == webView.url else { return }
+        switch incoming.kind {
+        case .listing:
+            incoming.books = incoming.books?.filter { $0.number(in: "album") != nil }
+        case .album:
+            let link = ComicLink(url: incoming.url, name: incoming.title ?? "漫画")
+            guard link.number(in: "album") != nil else { return }
+            book = ComicLink(url: link.url, name: link.name, cover: book?.id == link.id ? book?.cover : nil)
+            chapters = (incoming.chapters ?? []).filter { $0.number(in: "photo") != nil }
+        case .reader:
+            let link = ComicLink(url: incoming.url, name: "")
+            if let id = link.number(in: "photo"), let book,
+               let chapter = chapters.first(where: { $0.id == id }), let library {
+                if !startedReading {
+                    startedReading = true
+                    let saved = library.comicResume(book)
+                    let target = saved?.chapter.id == chapter.id ? saved?.position : nil
+                    let js = "window.jmReader?.start(\(target?.page ?? 1), \(target?.fraction ?? 0))"
+                    Task { _ = try? await evaluate(js) }
+                } else if incoming.tracking == true, let position = incoming.position,
+                          position.page > 0, position.page <= incoming.count ?? 0,
+                          position.fraction.isFinite, (0...1).contains(position.fraction) {
+                    library.recordComic(ComicBookmark(book: book, chapter: chapter, position: position))
+                }
+            }
+        case .web: break
+        }
+        document = incoming
+        canGoBack = webView.canGoBack
+    }
+}

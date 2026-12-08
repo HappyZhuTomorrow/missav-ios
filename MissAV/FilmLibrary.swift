@@ -72,6 +72,8 @@ struct WatchEntry: Codable, Identifiable, Equatable {
 
 @MainActor
 final class FilmLibrary: ObservableObject {
+    @Published private(set) var comicFavorites: [ComicLink]
+    @Published private(set) var comicHistory: [ComicBookmark]
     @Published private(set) var favorites: [Film]
     @Published private(set) var history: [WatchEntry]
     @Published private(set) var searchHistory: [String] {
@@ -86,6 +88,8 @@ final class FilmLibrary: ObservableObject {
 
     init() {
         let defaults = UserDefaults.standard
+        comicFavorites = defaults.data(forKey: "jm.favorites").flatMap { try? JSONDecoder().decode([ComicLink].self, from: $0) } ?? []
+        comicHistory = defaults.data(forKey: "jm.history").flatMap { try? JSONDecoder().decode([ComicBookmark].self, from: $0) } ?? []
         favorites = defaults.data(forKey: "library.favorites").flatMap { try? JSONDecoder().decode([Film].self, from: $0) } ?? []
         history = defaults.data(forKey: "library.history").flatMap { try? JSONDecoder().decode([WatchEntry].self, from: $0) } ?? []
         searchHistory = defaults.stringArray(forKey: "library.searchHistory") ?? []
@@ -116,7 +120,27 @@ final class FilmLibrary: ObservableObject {
 
     func clearHistory() {
         history = []
+        comicHistory = []
+        persist(comicHistory, key: "jm.history")
         persist(history, key: "library.history")
+    }
+
+    func toggleComic(_ book: ComicLink) {
+        if comicFavorites.contains(where: { $0.id == book.id }) { comicFavorites.removeAll { $0.id == book.id } }
+        else { comicFavorites.insert(book, at: 0) }
+        persist(comicFavorites, key: "jm.favorites")
+    }
+
+    func comicResume(_ book: ComicLink) -> ComicBookmark? {
+        remembersHistory ? comicHistory.first { $0.book.id == book.id } : nil
+    }
+
+    func recordComic(_ mark: ComicBookmark) {
+        guard remembersHistory, comicHistory.first != mark else { return }
+        comicHistory.removeAll { $0.id == mark.id }
+        comicHistory.insert(mark, at: 0)
+        comicHistory = Array(comicHistory.prefix(100))
+        persist(comicHistory, key: "jm.history")
     }
 
     func recordSearch(_ keyword: String) {

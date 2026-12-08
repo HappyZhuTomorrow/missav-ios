@@ -14,13 +14,26 @@ struct LibraryTabs: View {
     @StateObject private var library = FilmLibrary()
 
     var body: some View {
-        SiteTabs(site: $site).id(site).environmentObject(library)
+        Group {
+            if site == .jmcomic { SiteTabs(site: $site, catalog: nil) }
+            else { VideoSiteTabs(site: $site) }
+        }.id(site).environmentObject(library)
     }
+}
+
+private struct VideoSiteTabs: View {
+    @Binding var site: Site
+    @StateObject private var catalog: Catalog
+    init(site: Binding<Site>) {
+        _site = site
+        _catalog = StateObject(wrappedValue: Catalog(url: site.wrappedValue.home, page: .home))
+    }
+    var body: some View { SiteTabs(site: $site, catalog: catalog) }
 }
 
 private struct SiteTabs: View {
     @Binding var site: Site
-    @StateObject private var catalog: Catalog
+    let catalog: Catalog?
     @EnvironmentObject private var library: FilmLibrary
     @Environment(\.horizontalSizeClass) private var contentSizeClass
     @State private var tab = LibraryTab.home
@@ -29,21 +42,24 @@ private struct SiteTabs: View {
     @State private var submitted: SubmittedSearch?
     @State private var queryBeforeDetail: String?
 
-    init(site: Binding<Site>) {
-        _site = site
-        let selected = site.wrappedValue
-        _catalog = StateObject(wrappedValue: Catalog(url: selected.home, page: .home))
-    }
+    @State private var comicSearch: String?
 
     var body: some View {
         TabView(selection: $tab) {
             Tab("首页", systemImage: "house", value: .home) {
-                tabPage { open in HomeView(catalog: catalog, site: $site, openDetail: open) }
+                tabPage { open in
+                    if let catalog { HomeView(catalog: catalog, site: $site, openDetail: open) }
+                    else {
+                        ComicBrowser(site.home, title: "首页", isHome: true)
+                            .toolbar { ToolbarItem(placement: .principal) { SitePicker(site: $site) } }
+                    }
+                }
             }
             Tab("发现", systemImage: "safari", value: .discover) {
                 tabPage { open in
                     if site == .hanime1 { HanimeDiscoverView(openDetail: open) }
-                    else { DiscoverView(catalog: catalog) }
+                    else if let catalog { DiscoverView(catalog: catalog) }
+                    else { ComicBrowser(site.home.appending(component: "albums"), title: "发现") }
                 }
             }
             Tab("收藏", systemImage: "heart", value: .favorites) {
@@ -54,9 +70,18 @@ private struct SiteTabs: View {
             }
             Tab(value: .search, role: .search) {
                 tabPage { open in
-                    FilmSearchView(catalog: catalog, query: query, submitted: submitted, search: performSearch) { film in
-                        queryBeforeDetail = query
-                        open(film)
+                    Group {
+                        if let catalog {
+                            FilmSearchView(catalog: catalog, query: query, submitted: submitted, search: performSearch) { film in
+                                queryBeforeDetail = query
+                                open(film)
+                            }
+                        } else if let comicSearch {
+                            ComicBrowser(site.searchURL(for: comicSearch), title: "搜索").id(comicSearch)
+                        } else {
+                            ContentUnavailableView("搜索漫画", systemImage: "magnifyingglass",
+                                                   description: Text("输入作品名或作者搜索禁漫天堂。"))
+                        }
                     }
                     .toolbar(.visible, for: .tabBar)
                     .onAppear {
@@ -66,7 +91,7 @@ private struct SiteTabs: View {
                         }
                     }
                 }
-                .searchable(text: $query, prompt: site == .hanime1 ? "搜索 Hanime1 片名" : "片名或番号")
+                .searchable(text: $query, prompt: site == .jmcomic ? "搜索禁漫天堂" : site == .hanime1 ? "搜索 Hanime1 片名" : "片名或番号")
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .onSubmit(of: .search) { performSearch(query) }
@@ -81,6 +106,7 @@ private struct SiteTabs: View {
         .onChange(of: query) { _, value in
             if queryBeforeDetail == nil && value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 submitted = nil
+                comicSearch = nil
             }
         }
     }
@@ -89,6 +115,11 @@ private struct SiteTabs: View {
         let keyword = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !keyword.isEmpty else { return }
         query = keyword
+        guard let catalog else {
+            comicSearch = keyword
+            library.recordSearch(keyword)
+            return
+        }
         let terms = library.searchScript.terms(for: keyword)
         let results = Catalog(url: catalog.searchURL(for: terms.first),
                               fallbackSearchURL: terms.fallback.map { catalog.searchURL(for: $0) })
@@ -102,6 +133,7 @@ private struct SiteTabs: View {
 }
 
 enum LibraryRoute: Hashable {
+    case comic(URL, ComicBookmark?)
     case detail(Film)
     case collection(CatalogLink)
     case directory(CatalogLink, CatalogPage)
@@ -124,6 +156,8 @@ private struct LibraryPage<Content: View>: View {
                 .background(ink.ignoresSafeArea())
                 .navigationDestination(for: LibraryRoute.self) { route in
                     switch route {
+                    case .comic(let url, let bookmark):
+                        ComicBrowser(url, title: bookmark?.book.name ?? "漫画", bookmark: bookmark)
                     case .detail(let film):
                         FilmDetail(film: film, openDetail: { push(.detail($0)) }, openCollection: { push(.collection($0)) })
                     case .collection(let link):
@@ -428,11 +462,26 @@ private struct FavoritesView: View {
 
     var body: some View {
         Group {
-            if library.favorites.isEmpty {
+            if library.favorites.isEmpty && library.comicFavorites.isEmpty {
                 ContentUnavailableView("还没有收藏", systemImage: "heart",
-                                       description: Text("在播放页点爱心，或长按影片卡片收藏。"))
+                                       description: Text("在影片播放页点爱心，或在漫画目录点收藏。"))
             } else {
-                ScrollView { FilmGrid(films: library.favorites, openDetail: openDetail).padding(18).frame(maxWidth: 1040) }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        if !library.comicFavorites.isEmpty {
+                            Text("漫画").font(.headline)
+                            ForEach(library.comicFavorites) { book in
+                                NavigationLink(value: LibraryRoute.comic(book.url, nil)) {
+                                    Label(book.name, systemImage: "book")
+                                }.buttonStyle(.plain)
+                            }
+                        }
+                        if !library.favorites.isEmpty {
+                            if !library.comicFavorites.isEmpty { Text("影片").font(.headline) }
+                            FilmGrid(films: library.favorites, openDetail: openDetail)
+                        }
+                    }.padding(18).frame(maxWidth: 1040)
+                }
             }
         }
         .navigationTitle("收藏")
@@ -459,7 +508,7 @@ private struct MineView: View {
                 Picker("默认倍速", selection: $rate) {
                     ForEach(PlayerPreferences.rates, id: \.self) { Text(PlayerPreferences.rateLabel($0)).tag($0) }
                 }
-                Toggle("记录观看进度", isOn: $library.remembersHistory)
+                Toggle("记录观看与阅读进度", isOn: $library.remembersHistory)
             }
             Section("搜索偏好") {
                 Picker("搜索用字", selection: $library.searchScript) {
@@ -471,6 +520,18 @@ private struct MineView: View {
             }
             Section {
                 LabeledContent("版本", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—")
+            }
+            if !library.comicHistory.isEmpty {
+                Section("阅读记录") {
+                    ForEach(library.comicHistory) { mark in
+                        NavigationLink(value: LibraryRoute.comic(mark.chapter.readerURL, mark)) {
+                            VStack(alignment: .leading) {
+                                Text(mark.book.name)
+                                Text(mark.label).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
             }
             Section {
                 if library.history.isEmpty {
@@ -491,14 +552,14 @@ private struct MineView: View {
                 HStack {
                     Text("观看记录")
                     Spacer()
-                    if !library.history.isEmpty { Button("清空") { confirmClear = true } }
+                    if !library.history.isEmpty || !library.comicHistory.isEmpty { Button("清空") { confirmClear = true } }
                 }
             }
         }
         .scrollContentBackground(.hidden)
         .navigationTitle("我的")
-        .confirmationDialog("清空本机观看记录？", isPresented: $confirmClear, titleVisibility: .visible) {
-            Button("清空观看记录", role: .destructive) { library.clearHistory() }
+        .confirmationDialog("清空本机观看与阅读记录？", isPresented: $confirmClear, titleVisibility: .visible) {
+            Button("清空记录", role: .destructive) { library.clearHistory() }
             Button("取消", role: .cancel) {}
         }
     }

@@ -3,6 +3,22 @@ import SwiftUI
 let ink = Color(red: 0.05, green: 0.043, blue: 0.06)
 let rose = Color(red: 1.0, green: 0.48, blue: 0.69)
 
+struct SitePicker: View {
+    @Binding var site: Site
+    var body: some View {
+        Menu {
+            Picker("内容来源", selection: $site) {
+                ForEach(Site.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Text(site.title).font(.headline)
+                Image(systemName: "chevron.down").font(.caption2)
+            }
+        }.accessibilityLabel("切换片源，当前 " + site.title)
+    }
+}
+
 struct HomeView: View {
     @ObservedObject var catalog: Catalog
     @Binding var site: Site
@@ -19,17 +35,7 @@ struct HomeView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .principal) {
-                    Menu {
-                        Picker("片源", selection: $site) {
-                            ForEach(Site.allCases, id: \.self) { Text($0.title).tag($0) }
-                        }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Text(catalog.site.title).font(.headline)
-                            Image(systemName: "chevron.down").font(.caption2)
-                        }
-                    }
-                    .accessibilityLabel("切换片源，当前 " + catalog.site.title)
+                    SitePicker(site: $site)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("刷新", systemImage: "arrow.clockwise", action: refreshRecommendations)
