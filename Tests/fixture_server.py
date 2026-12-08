@@ -131,7 +131,10 @@ class FixtureHandler(SimpleHTTPRequestHandler):
             page = params.get("page", ["1"])[0]
             book = "82" if page == "1" else "41"
             next_link = '<a rel="next" href="?page=2">下一页</a>' if page == "1" else ""
-            controls = ('<div class="dropdown-menu"><a href="?o=mr">最新</a><a href="?o=mv">热门</a></div>'
+            controls = ('<div class="dropdown-menu"><a href="?o=mr">最新</a><a href="?o=mv">热门</a>'
+                        '<a href="?o=tf">最多愛心</a></div>'
+                        '<div class="dropdown-menu"><a href="?t=m">時間 本月</a><a href="?t=w">時間 這週</a>'
+                        '<a href="?t=t">時間 今天</a><a href="?t=a">全部</a></div>'
                         '<ul class="pagination"><li><a rel="last" href="?page=2">末页</a></li></ul>')
             return self.send_html(f'<main class="thumb-overlay-albums"><a href="/jm/album/{book}">'
                                   f'<img alt="{category} 样本 {book}" src="/poster.svg"></a></main>{next_link}{controls}')

@@ -2,6 +2,34 @@ import XCTest
 
 final class MissAVUITests: XCTestCase {
     @MainActor
+    func testComicOrderAndPeriodSurvivePaging() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment["MISSAV_FIXTURE"] = "1"
+        app.launchArguments = ["-library.startupSite", "jmcomic"]
+        app.launch()
+        app.tabBars.buttons["发现"].tap()
+        app.buttons["短篇"].tap()
+        let sort = app.buttons["排序"]
+        XCTAssertTrue(sort.waitForExistence(timeout: 10))
+        sort.tap()
+        app.buttons["最多愛心"].tap()
+        let hearts = app.buttons.matching(identifier: "排序").matching(NSPredicate(format: "value CONTAINS %@", "最多愛心")).firstMatch
+        XCTAssertTrue(hearts.waitForExistence(timeout: 10))
+        sort.tap()
+        app.buttons["時間 本月"].tap()
+        let both = NSPredicate(format: "value CONTAINS %@ AND value CONTAINS %@", "最多愛心", "時間 本月")
+        let selected = app.buttons.matching(identifier: "排序").matching(both).firstMatch
+        XCTAssertTrue(selected.waitForExistence(timeout: 10))
+        app.buttons["跳转页数"].tap()
+        let jump = app.alerts.firstMatch
+        jump.textFields.firstMatch.typeText("2")
+        jump.buttons["跳转"].tap()
+        let pageTwo = app.buttons.matching(identifier: "跳转页数").matching(NSPredicate(format: "value == %@", "第 2 页")).firstMatch
+        XCTAssertTrue(pageTwo.waitForExistence(timeout: 10))
+        XCTAssertTrue(selected.waitForExistence(timeout: 10))
+    }
+
+    @MainActor
     func testDetailAndPlayerOpenVerificationAndResumeAutomatically() throws {
         let app = XCUIApplication()
         app.launchEnvironment["MISSAV_FIXTURE"] = "1"

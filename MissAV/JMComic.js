@@ -149,7 +149,8 @@
       const current = new URL(location.href);
       const number = s => /^\d+$/.test(s) && Number.isSafeInteger(+s) && +s > 0 ? +s : null;
       const pageKey = "page";
-      const sortKeys = ["o", "sort", "order", "order_by", "t"];
+      const orderKeys = ["o", "sort", "order", "order_by"];
+      const sortKeys = [...orderKeys, "t"];
       const address = (raw, keys) => {
         if (!raw || raw === "#") return null;
         const target = URL.parse(raw, current);
@@ -169,31 +170,60 @@
       const next = pages.find(p => number(p.url.searchParams.get(pageKey)) === currentPage + 1);
       const last = pages.find(p => p.a.relList.contains("last") || /末[頁页]|尾[頁页]|最後一?[頁页]|最后一?[頁页]|last/i.test(p.a.title || text(p.a)));
       const field = document.querySelector('.pagination input[name="page"], form input[name="page"]');
-      const sorts = new Map();
-      let selectedSort = null;
+      const groups = { order: new Map(), time: new Map() };
+      const selected = { order: null, time: null };
+      const score = { order: 0, time: 0 };
       for (const item of document.querySelectorAll('a[href], select option')) {
         const select = item.closest("select");
         const parent = item.closest('.dropdown-menu, .sort, .sorting, .sort-by, [class*="order-by"]');
         const raw = select ? item.value : item.getAttribute("href");
         const selectKey = select?.name;
-        let target;
+        const name = text(item) || item.title;
+        if (!name || name.length > 40) continue;
+        const timeLabel = /^(?:[時时][間间]|本月|本[週周]|[這这][週周]|今天|本日|全部|所有[時时][間间])/.test(name);
+        let source;
         if (select && sortKeys.includes(selectKey) && /^[\w-]*$/.test(raw)) {
-          target = new URL(current);
-          if (raw) target.searchParams.set(selectKey, raw);
-          else target.searchParams.delete(selectKey);
+          source = new URL(current);
+          if (raw) source.searchParams.set(selectKey, raw);
+          else source.searchParams.delete(selectKey);
         } else {
           if (!raw || (!/[?&](?:o|sort|order|order_by|t)=/.test(raw) &&
-              !(parent && sortKeys.some(k => current.searchParams.has(k)) && /默认|默認|最新/.test(text(item))))) continue;
-          target = address(raw, [...sortKeys, pageKey]);
+              !(parent && (timeLabel || /默认|默認|最新/.test(name)) &&
+                parent.querySelector('a[href*="t="], a[href*="o="], a[href*="sort="]')))) continue;
+          source = address(raw, [...sortKeys, pageKey]);
         }
-        const name = text(item) || item.title;
-        if (!target || !name || name.length > 40) continue;
+        if (!source) continue;
+        const isTime = selectKey ? selectKey === "t" : timeLabel ||
+          (source.searchParams.has("t") && !orderKeys.some(k => source.searchParams.has(k)) && !/最多|最新|排序/.test(name));
+        const group = isTime ? "time" : "order";
+        const keys = isTime ? ["t"] : orderKeys;
+        const target = new URL(current);
+        target.hash = "";
         target.searchParams.delete(pageKey);
-        if (!sorts.has(target.href)) sorts.set(target.href, { name, url: target.href });
-        if (item.matches('.active, [aria-current="true"], option:checked') || item.parentElement?.matches("li.active") ||
-            sortKeys.every(key => target.searchParams.get(key) === current.searchParams.get(key))) selectedSort = name;
+        for (const key of keys) {
+          const value = source.searchParams.get(key);
+          if (value) target.searchParams.set(key, value);
+          else target.searchParams.delete(key);
+        }
+        for (const key of isTime ? orderKeys : ["t"]) {
+          if (!target.searchParams.has(key) && source.searchParams.has(key)) {
+            target.searchParams.set(key, source.searchParams.get(key));
+          }
+        }
+        if (!groups[group].has(target.href)) groups[group].set(target.href, { name, url: target.href });
+        const marked = item.matches('.active, [aria-current="true"], [aria-current="page"], option:checked') ||
+          item.parentElement?.matches("li.active");
+        const matches = keys.every(key => (target.searchParams.get(key) || "") === (current.searchParams.get(key) || ""));
+        const explicit = keys.some(key => current.searchParams.get(key));
+        const strength = matches && explicit ? 4 : marked ? 3 : matches ? 2 :
+          isTime && !explicit && /全部/.test(name) ? 1 : 0;
+        if (strength > score[group]) {
+          selected[group] = groups[group].get(target.href).name;
+          score[group] = strength;
+        }
       }
-      return { next: next?.url.href, controls: { sorts: [...sorts.values()], selectedSort, currentPage,
+      return { next: next?.url.href, controls: { sorts: [...groups.order.values()], selectedSort: selected.order,
+        periods: [...groups.time.values()], selectedPeriod: selected.time, currentPage,
         lastPage: number(last?.url.searchParams.get(pageKey)) || number(field?.max),
         pageURL: pages.some(p => number(p.url.searchParams.get(pageKey))) || field ? current.href : null } };
     }

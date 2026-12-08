@@ -156,7 +156,7 @@ struct ComicBrowser: View {
 
     private func listing(_ doc: ComicDocument) -> some View {
         ListingScroll(controls: doc.controls, visiblePage: session.visiblePage,
-                      sort: { session.replaceListing(with: $0.url) },
+                      sort: session.choose,
                       jump: { if let url = doc.controls?.url(forPage: $0) { session.replaceListing(with: url) } }) {
             VStack(alignment: .leading, spacing: 18) {
                 if homeSite != nil, doc.url.path == session.entry.path, library.remembersHistory, let last = library.comicHistory.first {

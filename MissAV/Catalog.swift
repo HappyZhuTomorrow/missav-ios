@@ -109,13 +109,17 @@ private final class CatalogNetwork {
 }
 
 struct ListingControls: Decodable {
-    let sorts: [CatalogLink]
-    let selectedSort: String?
+    var sorts: [CatalogLink]
+    var selectedSort: String?
+    var periods: [CatalogLink]?
+    var selectedPeriod: String?
     let genres: [CatalogLink]?
     let selectedGenre: String?
     let currentPage: Int
     let lastPage: Int?
     let pageURL: URL?
+
+    var hasSortOptions: Bool { !sorts.isEmpty || periods?.isEmpty == false }
 
     func url(forPage number: Int) -> URL? {
         guard number > 0, number <= lastPage ?? Int.max, let pageURL,

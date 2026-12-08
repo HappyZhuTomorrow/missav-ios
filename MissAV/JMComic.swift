@@ -56,6 +56,8 @@ final class ComicSession: WebSession, ObservableObject, WKScriptMessageHandler, 
     private var pageNumbers: [URL: Int] = [:]
     private var visitedPages: Set<URL> = []
     private var fallbackSearchURL: URL?
+    private var chosenOrder: String?
+    private var chosenPeriod: String?
     private var confirmingAge = false
     private var ageRequest: Task<Void, Never>?
     private var noticeTask: Task<Void, Never>?
@@ -129,6 +131,32 @@ final class ComicSession: WebSession, ObservableObject, WKScriptMessageHandler, 
         visitedPages = []
         fallbackSearchURL = nil
         visit(url)
+    }
+
+    func choose(_ option: CatalogLink) {
+        guard let controls = document?.controls else { return }
+        if controls.periods?.contains(option) == true { chosenPeriod = option.name }
+        else if controls.sorts.contains(option) { chosenOrder = option.name }
+        else { return }
+        replaceListing(with: option.url)
+    }
+
+    private func restoreSelections(in doc: inout ComicDocument) {
+        guard var controls = doc.controls else { return }
+        // Some versions of the site render the active choice as plain text and omit its link.
+        func restore(_ chosen: String?, options: inout [CatalogLink], selected: inout String?) {
+            guard selected == nil, let chosen, !options.isEmpty else { return }
+            if !options.contains(where: { $0.name == chosen }) {
+                options.insert(CatalogLink(name: chosen, url: doc.url), at: 0)
+            }
+            selected = chosen
+        }
+        restore(chosenOrder, options: &controls.sorts, selected: &controls.selectedSort)
+        if var periods = controls.periods {
+            restore(chosenPeriod, options: &periods, selected: &controls.selectedPeriod)
+            controls.periods = periods
+        }
+        doc.controls = controls
     }
 
     func loadMore() {
@@ -294,6 +322,7 @@ final class ComicSession: WebSession, ObservableObject, WKScriptMessageHandler, 
         }
         switch incoming.kind {
         case .listing, .empty:
+            restoreSelections(in: &incoming)
             if incoming.kind == .empty, !loadingMore, let fallbackSearchURL {
                 replaceListing(with: fallbackSearchURL)
                 return

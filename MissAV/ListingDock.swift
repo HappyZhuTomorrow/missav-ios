@@ -28,6 +28,15 @@ struct ListingScroll<Content: View>: View {
     @State private var pageInput = ""
 
     private var currentPage: Int { visiblePage(visibleIDs) }
+    private func choicePicker(_ title: String, options: [CatalogLink], selected: String?) -> some View {
+        let selection = Binding<URL?>(get: { options.first { $0.name == selected }?.url }, set: { url in
+            if let option = options.first(where: { $0.url == url }) { sort(option) }
+        })
+        return Picker(title, selection: selection) {
+            ForEach(options) { option in Text(option.name).tag(Optional(option.url)) }
+        }.pickerStyle(.inline)
+    }
+
     private var targetPage: Int? {
         guard let page = Int(pageInput.trimmingCharacters(in: .whitespacesAndNewlines)),
               page > 0, page <= (controls?.lastPage ?? Int.max) else { return nil }
@@ -60,16 +69,17 @@ struct ListingScroll<Content: View>: View {
             }
         }
         .overlay {
-            if let controls, !controls.sorts.isEmpty || controls.pageURL != nil {
+            if let controls, controls.hasSortOptions || controls.pageURL != nil {
                 GeometryReader { bounds in
                     VStack(spacing: 0) {
-                        if !collapsed, !controls.sorts.isEmpty {
+                        if !collapsed, controls.hasSortOptions {
                             Menu {
-                                ForEach(controls.sorts) { option in
-                                    Button { sort(option) } label: {
-                                        if option.name == controls.selectedSort { Label(option.name, systemImage: "checkmark") }
-                                        else { Text(option.name) }
-                                    }
+                                if !controls.sorts.isEmpty {
+                                    choicePicker("排序方式", options: controls.sorts, selected: controls.selectedSort)
+                                }
+                                if let periods = controls.periods, !periods.isEmpty {
+                                    if !controls.sorts.isEmpty { Divider() }
+                                    choicePicker("时间范围", options: periods, selected: controls.selectedPeriod)
                                 }
                             } label: {
                                 VStack(spacing: 3) {
@@ -79,7 +89,7 @@ struct ListingScroll<Content: View>: View {
                                 .frame(minWidth: 48, minHeight: 48).contentShape(.rect)
                             }
                             .accessibilityLabel("排序")
-                            .accessibilityValue(controls.selectedSort ?? "")
+                            .accessibilityValue([controls.selectedSort, controls.selectedPeriod].compactMap { $0 }.joined(separator: "，"))
                             .transition(.opacity)
                         }
                         if collapsed || controls.pageURL != nil {
