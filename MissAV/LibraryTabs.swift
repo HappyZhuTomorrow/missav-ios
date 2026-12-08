@@ -38,7 +38,6 @@ private struct SiteTabs: View {
     private var catalog: Catalog? { home.catalog }
     @Environment(\.horizontalSizeClass) private var contentSizeClass
     @State private var tab = LibraryTab.home
-    @State private var tabsAtDetail: Set<LibraryTab> = []
     @StateObject private var previews = CardPreviewSelection()
 
     init(initialSite: Site) {
@@ -56,7 +55,7 @@ private struct SiteTabs: View {
     var body: some View {
         TabView(selection: $tab) {
             Tab("首页", systemImage: "house", value: .home) {
-                tabPage(.home) { open in
+                tabPage { open in
                     if let catalog { HomeView(catalog: catalog, site: homeSelection, openDetail: open) }
                     else {
                         ComicBrowser(site.home, title: "首页", homeSite: homeSelection)
@@ -64,38 +63,33 @@ private struct SiteTabs: View {
                 }.id(site)
             }
             Tab("发现", systemImage: "safari", value: .discover) {
-                tabPage(.discover) { open in
+                tabPage { open in
                     if site == .hanime1 { HanimeDiscoverView(openDetail: open) }
                     else if let catalog { DiscoverView(catalog: catalog) }
                     else { ComicDiscoverView() }
                 }.id(site)
             }
             Tab("收藏", systemImage: "heart", value: .favorites) {
-                tabPage(.favorites) { open in FavoritesView(openDetail: open) }
+                tabPage { open in FavoritesView(openDetail: open) }
             }
             Tab("我的", systemImage: "person.crop.circle", value: .mine) {
-                tabPage(.mine) { _ in MineView() }
+                tabPage { _ in MineView() }
             }
             Tab(value: .search, role: .search) {
-                LibrarySearchTab(homeCatalog: catalog, detailChanged: { setDetail($0, in: .search) })
+                LibrarySearchTab(homeCatalog: catalog)
                     .environment(\.horizontalSizeClass, contentSizeClass)
             }
         }
         .tabViewStyle(.tabBarOnly)
-        .tabBarMinimizeBehavior(tabsAtDetail.contains(tab) ? .never : .onScrollDown)
+        .tabBarMinimizeBehavior(.onScrollDown)
         .environment(\.horizontalSizeClass, .compact)
         .tint(rose)
         .environmentObject(previews)
         .onChange(of: tab) { previews.stopAll.send() }
     }
 
-    private func setDetail(_ active: Bool, in tab: LibraryTab) {
-        if active { tabsAtDetail.insert(tab) }
-        else { tabsAtDetail.remove(tab) }
-    }
-
-    private func tabPage<Content: View>(_ tab: LibraryTab, @ViewBuilder content: @escaping (@escaping (Film) -> Void) -> Content) -> some View {
-        LibraryPage(detailChanged: { setDetail($0, in: tab) }) { push in content { push(.detail($0)) } }
+    private func tabPage<Content: View>(@ViewBuilder content: @escaping (@escaping (Film) -> Void) -> Content) -> some View {
+        LibraryPage { push in content { push(.detail($0)) } }
             .environment(\.horizontalSizeClass, contentSizeClass)
     }
 }
@@ -109,13 +103,6 @@ enum LibraryRoute: Hashable {
     case detail(Film)
     case collection(CatalogLink)
     case directory(CatalogLink, CatalogPage)
-
-    var isDetail: Bool {
-        switch self {
-        case .detail, .comicAlbum, .randomComic: true
-        default: false
-        }
-    }
 }
 
 enum ComicReaderRequest: Identifiable {
@@ -135,7 +122,6 @@ extension EnvironmentValues {
 }
 
 struct LibraryPage<Content: View>: View {
-    let detailChanged: (Bool) -> Void
     let content: (@escaping (LibraryRoute) -> Void) -> Content
     @EnvironmentObject private var library: FilmLibrary
     @EnvironmentObject private var previews: CardPreviewSelection
@@ -200,7 +186,6 @@ struct LibraryPage<Content: View>: View {
             .tint(rose).preferredColorScheme(.dark)
         }
         .onChange(of: path) { previews.stopAll.send() }
-        .onChange(of: path.last?.isDetail == true, initial: true) { _, active in detailChanged(active) }
     }
 }
 

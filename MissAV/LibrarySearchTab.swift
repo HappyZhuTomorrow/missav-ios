@@ -3,7 +3,6 @@ import WebKit
 
 struct LibrarySearchTab: View {
     let homeCatalog: Catalog?
-    let detailChanged: (Bool) -> Void
     @EnvironmentObject private var library: FilmLibrary
     @AppStorage("library.searchScope") private var scope = "all"
     @State private var query = ""
@@ -25,7 +24,7 @@ struct LibrarySearchTab: View {
     }
 
     var body: some View {
-        LibraryPage(detailChanged: detailChanged) { push in
+        LibraryPage { push in
             VStack(spacing: 0) {
                 SiteScopePicker(title: "搜索范围", selection: Binding(get: { selected }, set: { scope = $0?.rawValue ?? "all" }))
                 Group {
