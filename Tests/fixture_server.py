@@ -1,6 +1,7 @@
 from functools import partial
 from html import escape
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import json
 from pathlib import Path
 from string import Template
 from urllib.parse import parse_qs, urlsplit
@@ -49,6 +50,16 @@ class FixtureHandler(SimpleHTTPRequestHandler):
         self.wfile.write(data[start:end + 1])
 
     def do_POST(self):
+        if self.path == "/jm/ajax/album_pagination":
+            data = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+            if data.get("video_id") != ["82"]:
+                return self.send_error(404)
+            page = data.get("page", ["1"])[0]
+            rows = {"1": ("愿意再读", "河边"), "2": ("第二条评论", "读者")}
+            body, author = rows.get(page, ("", ""))
+            html = (f'<div class="timeline" data-cid="{page}"><b class="timeline-username">{author}</b>'
+                    f'<span class="timeline-content">{body}</span></div>') if body else ""
+            return self.send_html(json.dumps({"code": html, "has_more": page == "1"}))
         if self.path != "/playback-event":
             return self.send_error(404)
         length = min(512, int(self.headers.get("Content-Length", "0")))
@@ -124,7 +135,10 @@ class FixtureHandler(SimpleHTTPRequestHandler):
                 <a href="/jm/album/82"><img alt="城市漫步" src="/poster.svg"></a>
                 <a href="/jm/album/41"><img alt="山顶" src="/poster.svg"></a></main>""")
         if path == "/jm/album/82":
-            return self.send_html("""<h1 id="book-name">城市漫步</h1><div class="episode">
+            return self.send_html("""<h1 id="book-name">城市漫步</h1><div class="thumb-overlay"><img src="/poster.svg"></div>
+                <div id="intro-block"><span data-type="author"><a>林舟</a><a>晴川</a></span>
+                <span data-type="tags"><a>旅行</a><a>日常</a></span><h2>敘述：沿河散步的故事。</h2></div>
+                <div class="episode">
                 <a href="/jm/photo/97"><h3>第一话 河边</h3></a>
                 <a href="/jm/photo/53"><h3>第二话 广场</h3></a></div>""")
         if path == "/jm/album/41":

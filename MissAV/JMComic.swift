@@ -39,24 +39,41 @@ struct ComicBookmark: Hashable, Codable, Identifiable {
 }
 
 struct ComicDocument: Decodable {
-    enum Kind: String, Decodable { case pending, verification, empty, listing, album, reader }
+    enum Kind: String, Decodable { case pending, age, verification, empty, listing, album, reader, readerTap }
     let kind: Kind
     let url: URL
     var title: String?
     var books: [ComicLink]?
     var chapters: [ComicLink]?
+    var details: ComicDetails?
     var next: URL?
     var count: Int?
     var position: ComicPosition?
     var tracking: Bool?
 }
 
+struct ComicDetails: Decodable {
+    struct Comment: Decodable, Identifiable {
+        let id, author, body, date: String
+    }
+    let cover: URL?
+    let authors, tags: [String]
+    let synopsis: String
+    let comments: [Comment]
+    let commentState: String
+    let moreComments: Bool
+}
+
 @MainActor
-final class ComicSession: WebSession, ObservableObject, WKScriptMessageHandler {
+final class ComicSession: WebSession, ObservableObject, WKScriptMessageHandler, WKUIDelegate {
     @Published private(set) var document: ComicDocument?
-    @Published private(set) var canGoBack = false
     @Published private(set) var failure: String?
     @Published var showingVerification = false
+    @Published var readerControlsVisible = false
+    @Published private(set) var confirmingAge = false
+    @Published private(set) var ageMessage: String?
+    private var ageRequest: Task<Void, Never>?
+    private var offeredVerification = false
     private(set) var book: ComicLink?
     private(set) var chapters: [ComicLink] = []
     private var startedReading = false
@@ -65,11 +82,12 @@ final class ComicSession: WebSession, ObservableObject, WKScriptMessageHandler {
     private var requestedURL: URL
     private weak var library: FilmLibrary?
 
-    init(url: URL, bookmark: ComicBookmark?) {
+    init(url: URL, book: ComicLink?, chapters: [ComicLink]) {
         requestedURL = url
-        book = bookmark?.book
-        chapters = bookmark.map { [$0.chapter] } ?? []
+        self.book = book
+        self.chapters = chapters
         super.init(entry: url)
+        webView.uiDelegate = self
         if let file = Bundle.main.url(forResource: "JMComic", withExtension: "js"),
            let js = try? String(contentsOf: file, encoding: .utf8) {
             webView.configuration.userContentController.addUserScript(WKUserScript(
@@ -106,27 +124,51 @@ final class ComicSession: WebSession, ObservableObject, WKScriptMessageHandler {
         else { visit(requestedURL) }
     }
 
-    func visitBook(_ link: ComicLink) {
-        guard link.number(in: "album") != nil else { return }
-        book = link
-        chapters = []
-        visit(link.url)
+    func confirmAge() {
+        guard document?.kind == .age, !confirmingAge else { return }
+        confirmingAge = true
+        ageMessage = nil
+        ageRequest = Task {
+            let submitted = (try? await evaluate("window.jmReader?.confirmAge()")) as? Bool
+            if submitted == true { try? await Task.sleep(for: .seconds(5)) }
+            guard !Task.isCancelled, document?.kind == .age else { return }
+            confirmingAge = false
+            ageMessage = "站点尚未完成年龄确认，请重试。"
+        }
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+        let agePrompt = message.range(of: #"(?:18\s*[歲岁]|成年|(?:確定|确定|確認|确认)[進进]入)"#, options: .regularExpression) != nil
+        completionHandler(confirmingAge && document?.kind == .age && frame.isMainFrame &&
+                          frame.request.url.map(site.allows) == true && agePrompt)
+    }
+
+    private func endAgeRequest() {
+        ageRequest?.cancel()
+        ageRequest = nil
+        if confirmingAge { confirmingAge = false }
+        if ageMessage != nil { ageMessage = nil }
+    }
+
+    func loadComments() {
+        guard document?.kind == .album else { return }
+        Task { _ = try? await evaluate("void window.jmReader?.loadComments()") }
     }
 
     override func began() {
         cancelTimeout()
+        endAgeRequest()
         failure = nil
-        showingVerification = false
+        readerControlsVisible = false
         document = nil
         startedReading = false
     }
 
     override func committed() {
-        canGoBack = webView.canGoBack
         if let url = webView.url { requestedURL = url }
         awaitContent()
     }
-    override func loaded() { canGoBack = webView.canGoBack }
     override func failed(_ description: String) {
         cancelTimeout()
         showingVerification = false
@@ -159,20 +201,31 @@ final class ComicSession: WebSession, ObservableObject, WKScriptMessageHandler {
               let json = message.body as? String,
               var incoming = try? JSONDecoder().decode(ComicDocument.self, from: Data(json.utf8)),
               site.allows(incoming.url), incoming.url == webView.url else { return }
+        if incoming.kind == .readerTap {
+            if document?.kind == .reader { readerControlsVisible.toggle() }
+            return
+        }
+        if incoming.kind != .age { endAgeRequest() }
         if incoming.kind == .pending {
             awaitContent()
         } else {
             cancelTimeout()
             failure = nil
         }
-        if incoming.kind != .verification { showingVerification = false }
+        if incoming.kind == .verification {
+            if !offeredVerification { showingVerification = true }
+            offeredVerification = true
+        } else if incoming.kind != .pending {
+            offeredVerification = false
+            showingVerification = false
+        }
         switch incoming.kind {
         case .listing:
             incoming.books = incoming.books?.filter { $0.number(in: "album") != nil }
         case .album:
             let link = ComicLink(url: incoming.url, name: incoming.title ?? "漫画")
             guard link.number(in: "album") != nil else { return }
-            book = ComicLink(url: link.url, name: link.name, cover: book?.id == link.id ? book?.cover : nil)
+            book = ComicLink(url: link.url, name: link.name, cover: incoming.details?.cover ?? (book?.id == link.id ? book?.cover : nil))
             chapters = (incoming.chapters ?? []).filter { $0.number(in: "photo") != nil }
         case .reader:
             let link = ComicLink(url: incoming.url, name: "")
@@ -190,9 +243,8 @@ final class ComicSession: WebSession, ObservableObject, WKScriptMessageHandler {
                     library.recordComic(ComicBookmark(book: book, chapter: chapter, position: position))
                 }
             }
-        case .pending, .empty, .verification: break
+        case .pending, .empty, .age, .verification, .readerTap: break
         }
         document = incoming
-        canGoBack = webView.canGoBack
     }
 }

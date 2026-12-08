@@ -132,6 +132,8 @@ private struct SiteTabs: View {
 }
 
 enum LibraryRoute: Hashable {
+    case comicAlbum(ComicLink)
+    case comicChapter(ComicLink, [ComicLink], ComicLink)
     case comicCategory(CatalogLink)
     case comic(URL, ComicBookmark?)
     case detail(Film)
@@ -156,6 +158,10 @@ private struct LibraryPage<Content: View>: View {
                 .background(ink.ignoresSafeArea())
                 .navigationDestination(for: LibraryRoute.self) { route in
                     switch route {
+                    case .comicAlbum(let book):
+                        ComicBrowser(book.url, title: book.name, book: book)
+                    case .comicChapter(let book, let chapters, let chapter):
+                        ComicBrowser(chapter.readerURL, title: chapter.name, book: book, chapters: chapters)
                     case .comicCategory(let category):
                         ComicBrowser(category.url, title: category.name)
                     case .comic(let url, let bookmark):
@@ -473,7 +479,7 @@ private struct FavoritesView: View {
                         if !library.comicFavorites.isEmpty {
                             Text("漫画").font(.headline)
                             ForEach(library.comicFavorites) { book in
-                                NavigationLink(value: LibraryRoute.comic(book.url, nil)) {
+                                NavigationLink(value: LibraryRoute.comicAlbum(book)) {
                                     Label(book.name, systemImage: "book")
                                 }.buttonStyle(.plain)
                             }

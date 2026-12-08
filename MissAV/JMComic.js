@@ -23,6 +23,79 @@
   function initialize() {
     const handler = () => window.webkit?.messageHandlers.jmComic;
     const text = node => node?.textContent?.trim().replace(/\s+/g, " ") || "";
+    const visible = node => node.getClientRects().length && getComputedStyle(node).visibility === "visible";
+    const ageDialogs = 'dialog[open], [role="dialog"], .modal.show, .modal.in, #chk_cover, #ageModal, .fixed.inset-0';
+    const enterLabel = /^(?:確定|确定|確認|确认)[進进]入[!！]?$/;
+    let followUp = null;
+    function ageConfirmation() {
+      const choices = 'button, a, input[type="submit"], input[type="button"], [role="button"], .btn, #chk_btn';
+      for (const el of document.querySelectorAll(choices)) {
+        const label = (el.value || text(el)).replace(/\s+/g, "");
+        if (!label || label.length > 45) continue;
+        if (/^(?:我(?:保[證证]|確認|确认)?我?)?(?:已(?:年)?[滿满]|已達|已达|年[滿满])18[歲岁]/.test(label) && visible(el)) return el;
+        const dialog = el.closest(ageDialogs);
+        if (dialog && enterLabel.test(label) && /(?:18\s*[歲岁]|成年)/.test(text(dialog)) && visible(el)) return el;
+      }
+      return null;
+    }
+    function imageURL(raw) {
+      const url = raw && URL.parse(raw, location.href);
+      return url && /^https?:$/.test(url.protocol) ? url.href : null;
+    }
+    const albumID = location.pathname.match(/\/album\/(\d+)(?:\/|$)/)?.[1];
+    const commentPages = new Map();
+    let commentPage = 0, commentState = "idle", moreComments = true;
+    function commentsIn(root) {
+      const rows = [];
+      for (const node of root.querySelectorAll(".timeline[data-cid]")) {
+        const own = selector => [...node.querySelectorAll(selector)].find(el => el.closest(".timeline[data-cid]") === node);
+        const body = text(own(".timeline-content"));
+        const id = node.dataset.cid?.replace(/[{}]/g, "");
+        if (id && body) rows.push({ id, body, author: text(own(".timeline-username")), date: text(own(".timeline-date")) });
+      }
+      return rows;
+    }
+    async function loadComments() {
+      if (!albumID || commentState === "loading" || !moreComments) return;
+      commentState = "loading";
+      schedule();
+      try {
+        const page = commentPage + 1;
+        const url = location.pathname.replace(/\/album\/\d+(?:\/.*)?$/, "/ajax/album_pagination");
+        const response = await fetch(url, { method: "POST", credentials: "same-origin",
+          body: new URLSearchParams({ video_id: albumID, page, series: 1, with_ad_wcm: 1 }) });
+        if (!response.ok) throw new Error();
+        const result = await response.json();
+        if ([false, 0, "0", "error"].includes(result.status)) throw new Error();
+        const fragment = result.code ?? result.message;
+        if (typeof fragment !== "string" && !Array.isArray(fragment)) throw new Error();
+        const template = document.createElement("template");
+        template.innerHTML = Array.isArray(fragment) ? fragment.join("") : fragment;
+        const rows = commentsIn(template.content);
+        const before = commentPages.size;
+        for (const row of rows) commentPages.set(row.id, row);
+        moreComments = commentPages.size > before &&
+          (result.has_more === undefined || [true, 1, "1"].includes(result.has_more));
+        commentPage = page;
+        commentState = "ready";
+      } catch { commentState = "error"; }
+      schedule();
+    }
+    function albumDetails() {
+      const values = selector => [...new Set([...document.querySelectorAll(selector)].map(text).filter(Boolean))];
+      const cover = document.querySelector('img#album_photo_cover, #album_photo_cover img, .thumb-overlay img[itemprop="image"], .thumb-overlay > img');
+      const desc = document.querySelector('.intro-collapse-content, #intro-block [itemprop="description"], [itemprop="description"]') ||
+        [...document.querySelectorAll("h2, #intro-block .p-t-5")].find(el => /^(?:敘述|叙述|簡介|简介)\s*[:：]/.test(text(el)));
+      const comments = new Map(commentsIn(document).map(row => [row.id, row]));
+      for (const [id, row] of commentPages) comments.set(id, row);
+      return {
+        cover: imageURL(cover?.dataset.original || cover?.dataset.src || cover?.getAttribute("src")) ||
+          imageURL(document.querySelector('meta[property="og:image"]')?.content),
+        authors: values('[data-type="author"] a'), tags: values('[data-type="tags"] a'),
+        synopsis: text(desc).replace(/^(?:敘述|叙述|簡介|简介)\s*[:：]\s*/, ""),
+        comments: [...comments.values()], commentState, moreComments
+      };
+    }
     const links = (selector, section) => {
       const result = new Map();
       for (const a of document.querySelectorAll(selector)) {
@@ -103,8 +176,13 @@
       // Inspect overlays with the site's own layout. Apply the final mode in the same
       // JavaScript turn, before the browser can paint. Scroll-only updates keep layout intact.
       if (dirty && root.dataset.jmSurface === "reader" &&
-          document.querySelector('#challenge-stage, #challenge-running, #challenge-form, dialog[open], [role="dialog"], .fixed.inset-0, .modal.show, .modal.in')) {
+          document.querySelector('#challenge-stage, #challenge-running, #challenge-form, ' + ageDialogs)) {
         root.removeAttribute("data-jm-surface");
+      }
+      if ((dirty || root.dataset.jmSurface !== "reader") && (ageConfirmation() ||
+          [...document.querySelectorAll(ageDialogs)].some(d => visible(d) && /(?:已[滿满]|未[滿满]|年[滿满]|年龄验证|年齡驗證)\s*(?:18|$)/.test(text(d))))) {
+        root.removeAttribute("data-jm-surface");
+        return { kind: "age", url };
       }
       if (window.missavSiteAccess?.("jmcomic") === "gate") {
         root.dataset.jmSurface = "verification";
@@ -133,7 +211,7 @@
         let chapters = links(".episode a[href]", "photo");
         if (!chapters.length) chapters = links(".read-block a[href]", "photo").slice(0, 1)
           .map(chapter => ({ ...chapter, name: title || chapter.name }));
-        if (title && chapters.length) return { kind: "album", url, title, chapters };
+        if (title && chapters.length) return { kind: "album", url, title, chapters, details: albumDetails() };
         return { kind: "pending", url };
       }
       const books = links('.thumb-overlay-albums a[href], a[href*="/album/"]:has(img)', "album");
@@ -154,15 +232,39 @@
     function releaseAnchor() { target = null; schedule(); }
     window.jmReader = {
       refresh() { previous = undefined; dirty = true; schedule(); },
+      confirmAge() {
+        const control = ageConfirmation();
+        if (!control) return false;
+        followUp = { control, deadline: performance.now() + 4500 };
+        control.click();
+        schedule();
+        return true;
+      },
+      loadComments,
       start(page, fraction) {
         tracking = true;
         if (page > 0) target = { page, fraction };
         schedule();
       },
-      jump(page) { target = { page, fraction: 0 }; schedule(); }
+      jump(page) {
+        if (!Number.isInteger(page) || page < 1 || page > pages().length) return;
+        target = { page, fraction: 0 };
+        move(page, 0);
+        schedule();
+      }
     };
     new MutationObserver(() => {
       dirty = true;
+      if (followUp) {
+        if (performance.now() > followUp.deadline) followUp = null;
+        else {
+          const next = ageConfirmation();
+          if (next && next !== followUp.control && enterLabel.test((next.value || text(next)).trim())) {
+            followUp = null;
+            next.click();
+          }
+        }
+      }
       if (document.documentElement.dataset.jmSurface === "verification" && window.missavSiteAccess?.("jmcomic") !== "gate") {
         document.documentElement.removeAttribute("data-jm-surface");
       }
@@ -170,10 +272,27 @@
     })
       .observe(document.documentElement, { childList: true, subtree: true, attributes: true,
         attributeFilter: ["class", "style", "hidden", "open", "data-page", "data-original"] });
+    let tapStart = null;
+    document.addEventListener("pointerdown", event => {
+      tapStart = event.isPrimary ? { x: event.clientX, y: event.clientY, time: performance.now() } : null;
+    }, { passive: true });
+    document.addEventListener("pointermove", event => {
+      if (tapStart && Math.hypot(event.clientX - tapStart.x, event.clientY - tapStart.y) > 10) tapStart = null;
+    }, { passive: true });
+    document.addEventListener("pointercancel", () => { tapStart = null; });
     document.addEventListener("click", event => {
       if (document.documentElement.dataset.jmSurface !== "reader") return;
       event.preventDefault();
       event.stopImmediatePropagation();
+      const tap = tapStart;
+      tapStart = null;
+      if (!tap || performance.now() - tap.time > 600) return;
+      const view = window.visualViewport;
+      const x = (event.clientX - (view?.offsetLeft || 0)) / (view?.width || window.innerWidth);
+      const y = (event.clientY - (view?.offsetTop || 0)) / (view?.height || window.innerHeight);
+      if (x >= 0.25 && x <= 0.75 && y >= 0.25 && y <= 0.75) {
+        handler()?.postMessage(JSON.stringify({ kind: "readerTap", url: location.href }));
+      }
     }, true);
     new ResizeObserver(schedule).observe(document.documentElement);
     window.addEventListener("scroll", schedule, { passive: true });
