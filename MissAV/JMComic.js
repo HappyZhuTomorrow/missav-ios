@@ -29,7 +29,9 @@
     let followUp = null;
     const cloudflareCheck = () =>
       [...document.querySelectorAll("#challenge-stage, #challenge-running, #challenge-form")].some(visible) ||
-      /^(just a moment|请稍候|請稍候)/i.test(document.title);
+      /^(just a moment|请稍候|請稍候)|attention required.*cloudflare/i.test(document.title) ||
+      [...document.querySelectorAll('dialog[open] iframe[src], [role="dialog"] iframe[src]')].some(frame =>
+        visible(frame) && URL.parse(frame.src)?.hostname === "challenges.cloudflare.com");
     function ageConfirmation() {
       const choices = 'button, a, input[type="submit"], input[type="button"], [role="button"], .btn, #chk_btn';
       for (const el of document.querySelectorAll(choices)) {
@@ -237,10 +239,6 @@
         root.removeAttribute("data-jm-surface");
         return { kind: "pending", url };
       }
-      if (window.missavSiteAccess?.("jmcomic") === "gate") {
-        root.dataset.jmSurface = "verification";
-        return { kind: "verification", url };
-      }
       if (root.dataset.jmSurface === "verification") root.removeAttribute("data-jm-surface");
       if (/\/photo\/\d+(?:\/|$)/.test(location.pathname)) {
         const list = pages();
@@ -319,7 +317,7 @@
           }
         }
       }
-      if (document.documentElement.dataset.jmSurface === "verification" && window.missavSiteAccess?.("jmcomic") !== "gate") {
+      if (document.documentElement.dataset.jmSurface === "verification" && !cloudflareCheck()) {
         document.documentElement.removeAttribute("data-jm-surface");
       }
       schedule();
