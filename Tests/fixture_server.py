@@ -128,10 +128,14 @@ class FixtureHandler(SimpleHTTPRequestHandler):
             page = params.get("page", ["1"])[0]
             book = "82" if page == "1" else "41"
             next_link = '<a rel="next" href="?page=2">下一页</a>' if page == "1" else ""
+            controls = ('<div class="dropdown-menu"><a href="?o=mr">最新</a><a href="?o=mv">热门</a></div>'
+                        '<ul class="pagination"><li><a rel="last" href="?page=2">末页</a></li></ul>')
             return self.send_html(f'<main class="thumb-overlay-albums"><a href="/jm/album/{book}">'
-                                  f'<img alt="{category} 样本 {book}" src="/poster.svg"></a></main>{next_link}')
+                                  f'<img alt="{category} 样本 {book}" src="/poster.svg"></a></main>{next_link}{controls}')
         if path in ("/jm/", "/jm/albums", "/jm/search/photos"):
             return self.send_html("""<main class="thumb-overlay-albums">
+                <a href="/jm/album/139628"><span></span></a>
+                <a href="/jm/album/82"><img alt="隨便看" src="/poster.svg?random-icon"></a>
                 <a href="/jm/album/82"><img alt="城市漫步" src="/poster.svg"></a>
                 <a href="/jm/album/41"><img alt="山顶" src="/poster.svg"></a></main>""")
         if path == "/jm/album/82":

@@ -70,7 +70,8 @@ final class MissAVUITests: XCTestCase {
     func testHanimeSearchPlaybackAndIndependentResumeAfterRelaunch() throws {
         let app = XCUIApplication()
         app.launchEnvironment["MISSAV_FIXTURE"] = "1"
-        app.launchArguments = ["-library.cardPreviews", "NO", "-library.remembersHistory", "YES",
+        app.launchArguments = ["-library.startupSite", "hanime1", "-library.searchScope", "hanime1",
+                               "-library.cardPreviews", "NO", "-library.remembersHistory", "YES",
                                "-AppleLanguages", "(zh-Hans)"]
         app.launch()
         let switcher = app.buttons["切换片源，当前 MissAV"]
@@ -125,6 +126,7 @@ final class MissAVUITests: XCTestCase {
         app.terminate()
         app.launch()
         app.tabBars.buttons["我的"].tap()
+        app.buttons["历史记录"].tap()
         for (index, name) in names.enumerated() {
             let record = button(containing: name)
             XCTAssertTrue(record.waitForExistence(timeout: 5))

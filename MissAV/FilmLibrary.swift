@@ -136,7 +136,11 @@ final class FilmLibrary: ObservableObject {
     }
 
     func recordComic(_ mark: ComicBookmark) {
-        guard remembersHistory, comicHistory.first != mark else { return }
+        guard remembersHistory else { return }
+        if let first = comicHistory.first, first.book == mark.book, first.chapter == mark.chapter,
+           first.position == mark.position, let date = first.date, date >= (history.first?.date ?? .distantPast) { return }
+        var mark = mark
+        mark.date = Date()
         comicHistory.removeAll { $0.id == mark.id }
         comicHistory.insert(mark, at: 0)
         comicHistory = Array(comicHistory.prefix(100))

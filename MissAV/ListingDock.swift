@@ -4,6 +4,22 @@ struct CatalogResultsScroll<Content: View>: View {
     @ObservedObject var catalog: Catalog
     var maxWidth: CGFloat = 1040
     @ViewBuilder let content: () -> Content
+    var body: some View {
+        ListingScroll(controls: catalog.controls, maxWidth: maxWidth, visiblePage: catalog.visiblePage,
+                      sort: catalog.sort, jump: catalog.jump) {
+            content()
+            CatalogContinuation(catalog: catalog)
+        }
+    }
+}
+
+struct ListingScroll<Content: View>: View {
+    let controls: ListingControls?
+    var maxWidth: CGFloat = 1040
+    let visiblePage: ([URL]) -> Int
+    let sort: (CatalogLink) -> Void
+    let jump: (Int) -> Void
+    @ViewBuilder let content: () -> Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var collapsed = false
     @State private var scrollStart: CGFloat?
@@ -11,10 +27,10 @@ struct CatalogResultsScroll<Content: View>: View {
     @State private var showingJump = false
     @State private var pageInput = ""
 
-    private var currentPage: Int { catalog.visiblePage(for: visibleIDs) }
+    private var currentPage: Int { visiblePage(visibleIDs) }
     private var targetPage: Int? {
         guard let page = Int(pageInput.trimmingCharacters(in: .whitespacesAndNewlines)),
-              page > 0, page <= (catalog.controls?.lastPage ?? Int.max) else { return nil }
+              page > 0, page <= (controls?.lastPage ?? Int.max) else { return nil }
         return page
     }
 
@@ -22,7 +38,6 @@ struct CatalogResultsScroll<Content: View>: View {
         ScrollView {
             VStack(spacing: 22) {
                 content()
-                CatalogContinuation(catalog: catalog)
             }
             .padding(18)
             .frame(maxWidth: maxWidth)
@@ -45,13 +60,13 @@ struct CatalogResultsScroll<Content: View>: View {
             }
         }
         .overlay {
-            if let controls = catalog.controls, !controls.sorts.isEmpty || controls.pageURL != nil {
+            if let controls, !controls.sorts.isEmpty || controls.pageURL != nil {
                 GeometryReader { bounds in
                     VStack(spacing: 0) {
                         if !collapsed, !controls.sorts.isEmpty {
                             Menu {
                                 ForEach(controls.sorts) { option in
-                                    Button { catalog.sort(by: option) } label: {
+                                    Button { sort(option) } label: {
                                         if option.name == controls.selectedSort { Label(option.name, systemImage: "checkmark") }
                                         else { Text(option.name) }
                                     }
@@ -101,12 +116,12 @@ struct CatalogResultsScroll<Content: View>: View {
             TextField("页码", text: $pageInput).keyboardType(.numberPad)
             Button("取消", role: .cancel) {}
             Button("跳转") {
-                if let targetPage { catalog.jump(to: targetPage) }
+                if let targetPage { jump(targetPage) }
             }
             .disabled(targetPage == nil)
             .keyboardShortcut(.defaultAction)
         } message: {
-            if let last = catalog.controls?.lastPage { Text("当前第 \(currentPage) 页，共 \(last) 页") }
+            if let last = controls?.lastPage { Text("当前第 \(currentPage) 页，共 \(last) 页") }
             else { Text("当前第 \(currentPage) 页") }
         }
     }

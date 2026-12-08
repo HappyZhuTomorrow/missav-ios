@@ -116,6 +116,16 @@ struct ListingControls: Decodable {
     let currentPage: Int
     let lastPage: Int?
     let pageURL: URL?
+
+    func url(forPage number: Int) -> URL? {
+        guard number > 0, number <= lastPage ?? Int.max, let pageURL,
+              var parts = URLComponents(url: pageURL, resolvingAgainstBaseURL: false) else { return nil }
+        var query = (parts.percentEncodedQueryItems ?? []).filter { $0.name != "page" }
+        query.append(URLQueryItem(name: "page", value: String(number)))
+        parts.percentEncodedQueryItems = query
+        parts.fragment = nil
+        return parts.url
+    }
 }
 
 struct HomeSection: Decodable, Equatable {
@@ -257,13 +267,7 @@ final class Catalog: WebSession, ObservableObject, WKScriptMessageHandler {
     }
 
     func jump(to number: Int) {
-        guard number > 0, let controls, number <= (controls.lastPage ?? Int.max),
-              let base = controls.pageURL, var parts = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return }
-        var query = (parts.percentEncodedQueryItems ?? []).filter { $0.name != "page" }
-        query.append(URLQueryItem(name: "page", value: String(number)))
-        parts.percentEncodedQueryItems = query
-        parts.fragment = nil
-        if let url = parts.url { replaceListing(with: url) }
+        if let url = controls?.url(forPage: number) { replaceListing(with: url) }
     }
 
     private func replaceListing(with url: URL) {

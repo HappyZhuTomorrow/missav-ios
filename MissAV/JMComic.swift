@@ -34,6 +34,7 @@ struct ComicBookmark: Hashable, Codable, Identifiable {
     let book: ComicLink
     let chapter: ComicLink
     let position: ComicPosition
+    var date: Date? = nil
     var id: String { book.id }
     var label: String { "\(chapter.name) · 第 \(position.page) 页" }
 }
@@ -47,6 +48,8 @@ struct ComicDocument: Decodable {
     var chapters: [ComicLink]?
     var details: ComicDetails?
     var next: URL?
+    var random: URL?
+    var controls: ListingControls?
     var count: Int?
     var position: ComicPosition?
     var tracking: Bool?
@@ -72,6 +75,11 @@ final class ComicSession: WebSession, ObservableObject, WKScriptMessageHandler, 
     @Published var readerControlsVisible = false
     @Published private(set) var ageMessage: String?
     @Published private(set) var atLatestChapter = false
+    @Published private(set) var loadingMore = false
+    private var precedingBooks: [ComicLink] = []
+    private var pageNumbers: [URL: Int] = [:]
+    private var visitedPages: Set<URL> = []
+    private var fallbackSearchURL: URL?
     private var confirmingAge = false
     private var ageRequest: Task<Void, Never>?
     private var noticeTask: Task<Void, Never>?
@@ -87,12 +95,14 @@ final class ComicSession: WebSession, ObservableObject, WKScriptMessageHandler, 
     private var requestedURL: URL
     private weak var library: FilmLibrary?
 
-    init(url: URL, book: ComicLink?, chapters: [ComicLink], resumeChapter: ComicLink? = nil) {
+    init(url: URL, book: ComicLink?, chapters: [ComicLink], resumeChapter: ComicLink? = nil, fallback: URL? = nil) {
         requestedURL = url
+        fallbackSearchURL = fallback
         self.book = book
         self.chapters = chapters
         self.resumeChapter = resumeChapter
         super.init(entry: url)
+        webView.frame.size = CGSize(width: 390, height: 780)
         webView.uiDelegate = self
         webView.scrollView.alwaysBounceVertical = true
         webView.scrollView.panGestureRecognizer.addTarget(self, action: #selector(handleReaderPan(_:)))
@@ -127,6 +137,28 @@ final class ComicSession: WebSession, ObservableObject, WKScriptMessageHandler, 
         guard site.allows(url) else { return }
         requestedURL = url
         load(URLRequest(url: url))
+    }
+
+    func visiblePage(for urls: [URL]) -> Int {
+        urls.compactMap { pageNumbers[$0] }.min() ?? document?.controls?.currentPage ?? 1
+    }
+
+    func replaceListing(with url: URL) {
+        guard site.allows(url) else { return }
+        loadingMore = false
+        precedingBooks = []
+        pageNumbers = [:]
+        visitedPages = []
+        fallbackSearchURL = nil
+        visit(url)
+    }
+
+    func loadMore() {
+        guard attached, !loadingMore, failure == nil, let doc = document, doc.kind == .listing,
+              let next = doc.next, site.allows(next), !visitedPages.contains(next) else { return }
+        precedingBooks = doc.books ?? []
+        loadingMore = true
+        visit(next)
     }
 
     func retry() {
@@ -223,7 +255,7 @@ final class ComicSession: WebSession, ObservableObject, WKScriptMessageHandler, 
         clearReaderNotice()
         failure = nil
         readerControlsVisible = false
-        document = nil
+        if !loadingMore { document = nil }
         startedReading = false
     }
 
@@ -270,6 +302,7 @@ final class ComicSession: WebSession, ObservableObject, WKScriptMessageHandler, 
         if incoming.kind != .age { endAgeRequest() }
         if incoming.kind == .pending {
             awaitContent()
+            if loadingMore && document?.kind == .listing { return }
         } else {
             cancelTimeout()
             failure = nil
@@ -282,8 +315,22 @@ final class ComicSession: WebSession, ObservableObject, WKScriptMessageHandler, 
             showingVerification = false
         }
         switch incoming.kind {
-        case .listing:
-            incoming.books = incoming.books?.filter { $0.number(in: "album") != nil }
+        case .listing, .empty:
+            if incoming.kind == .empty, !loadingMore, let fallbackSearchURL {
+                replaceListing(with: fallbackSearchURL)
+                return
+            }
+            fallbackSearchURL = nil
+            let page = incoming.controls?.currentPage ?? 1
+            var seen = Set(precedingBooks.map(\.id))
+            let books = (incoming.books ?? []).filter { $0.number(in: "album") != nil && seen.insert($0.id).inserted }
+            for book in books { pageNumbers[book.url] = page }
+            incoming.books = precedingBooks + books
+            visitedPages.insert(incoming.url)
+            if incoming.next.map(visitedPages.contains) == true || (books.isEmpty && !precedingBooks.isEmpty) {
+                incoming.next = nil
+            }
+            loadingMore = false
         case .album:
             let link = ComicLink(url: incoming.url, name: incoming.title ?? "漫画")
             guard link.number(in: "album") != nil else { return }
@@ -314,7 +361,7 @@ final class ComicSession: WebSession, ObservableObject, WKScriptMessageHandler, 
                     library.recordComic(ComicBookmark(book: book, chapter: chapter, position: position))
                 }
             }
-        case .pending, .empty, .age, .verification, .readerTap: break
+        case .pending, .age, .verification, .readerTap: break
         }
         document = incoming
         if incoming.kind == .age && ageMessage == nil { confirmAge() }

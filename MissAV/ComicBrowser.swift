@@ -45,9 +45,9 @@ struct ComicBrowser: View {
     let openedFromAlbum: Bool
 
     init(_ url: URL, title: String, bookmark: ComicBookmark? = nil, book: ComicLink? = nil,
-         chapters: [ComicLink] = [], homeSite: Binding<Site>? = nil) {
+         chapters: [ComicLink] = [], homeSite: Binding<Site>? = nil, fallback: URL? = nil) {
         _session = StateObject(wrappedValue: ComicSession(url: bookmark?.book.url ?? url, book: book ?? bookmark?.book,
-                                                        chapters: chapters, resumeChapter: bookmark?.chapter))
+                                                        chapters: chapters, resumeChapter: bookmark?.chapter, fallback: fallback))
         self.title = title
         self.homeSite = homeSite
         openedFromAlbum = bookmark == nil && !chapters.isEmpty
@@ -68,7 +68,7 @@ struct ComicBrowser: View {
                 LoadError(message: error, retry: session.retry).background(ink)
             } else {
                 switch session.document?.kind {
-                case .listing:
+                case .listing, .empty:
                     if let doc = session.document { listing(doc) }
                 case .album:
                     if let book = session.book { ComicAlbumDetail(book: book, session: session) }
@@ -84,8 +84,6 @@ struct ComicBrowser: View {
                             Button("打开站点验证") { session.showingVerification = true }.buttonStyle(.borderedProminent)
                         }
                     }
-                case .empty:
-                    ContentUnavailableView("没有找到漫画", systemImage: "books.vertical")
                 case .reader, .readerTap: EmptyView()
                 default:
                     ProgressView("正在读取漫画").frame(maxWidth: .infinity, maxHeight: .infinity).background(ink)
@@ -189,7 +187,9 @@ struct ComicBrowser: View {
     }
 
     private func listing(_ doc: ComicDocument) -> some View {
-        ScrollView {
+        ListingScroll(controls: doc.controls, visiblePage: session.visiblePage,
+                      sort: { session.replaceListing(with: $0.url) },
+                      jump: { if let url = doc.controls?.url(forPage: $0) { session.replaceListing(with: url) } }) {
             VStack(alignment: .leading, spacing: 18) {
                 if homeSite != nil, doc.url.path == session.entry.path, library.remembersHistory, let last = library.comicHistory.first {
                     NavigationLink(value: LibraryRoute.comic(last.chapter.readerURL, last)) {
@@ -203,6 +203,14 @@ struct ComicBrowser: View {
                 if homeSite != nil, doc.url.path == session.entry.path {
                     Text("禁漫天堂首页作品").font(.title2.bold()).accessibilityAddTraits(.isHeader)
                 }
+                if let random = doc.random, Site.jmcomic.allows(random) {
+                    NavigationLink(value: LibraryRoute.comic(random, nil)) {
+                        Label("随便看", systemImage: "shuffle")
+                    }.buttonStyle(.bordered)
+                }
+                if doc.kind == .empty && (doc.books ?? []).isEmpty {
+                    ContentUnavailableView("没有找到漫画", systemImage: "books.vertical")
+                }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 118, maximum: 200), spacing: 12, alignment: .top)], spacing: 18) {
                     ForEach(doc.books ?? []) { book in
                         NavigationLink(value: LibraryRoute.comicAlbum(book)) {
@@ -210,14 +218,16 @@ struct ComicBrowser: View {
                                 ComicCover(url: book.cover)
                                 Text(book.name).font(.subheadline).lineLimit(3)
                             }
-                        }.buttonStyle(.plain)
+                        }.buttonStyle(.plain).id(book.url)
                     }
+                }.scrollTargetLayout()
+                if session.loadingMore {
+                    ProgressView("正在载入更多").frame(maxWidth: .infinity)
+                } else if let next = doc.next, Site.jmcomic.allows(next) {
+                    Color.clear.frame(height: 36).accessibilityHidden(true)
+                        .onScrollVisibilityChange(threshold: 0.05) { if $0 { session.loadMore() } }.id(next)
                 }
-                if let next = doc.next, Site.jmcomic.allows(next), next != doc.url {
-                    NavigationLink("下一页", value: LibraryRoute.comicCategory(CatalogLink(name: title, url: next)))
-                        .buttonStyle(.bordered)
-                }
-            }.padding().frame(maxWidth: 1040).frame(maxWidth: .infinity)
+            }
         }.background(ink)
     }
 

@@ -4,96 +4,80 @@ private enum LibraryTab: Hashable {
     case home, discover, favorites, mine, search
 }
 
-private struct SubmittedSearch {
-    let keyword: String
-    let results: Catalog
-}
-
 struct LibraryTabs: View {
-    @AppStorage("library.site") private var site: Site = .missav
     @StateObject private var library = FilmLibrary()
+    @State private var initialSite = Site(rawValue: Site.startupChoice)
 
     var body: some View {
         Group {
-            if site == .jmcomic { SiteTabs(site: $site, catalog: nil) }
-            else { VideoSiteTabs(site: $site) }
-        }.id(site).environmentObject(library)
+            if let initialSite { SiteTabs(initialSite: initialSite) }
+            else { SiteEntrance { initialSite = $0 } }
+        }.environmentObject(library)
     }
 }
 
-private struct VideoSiteTabs: View {
-    @Binding var site: Site
-    @StateObject private var catalog: Catalog
-    init(site: Binding<Site>) {
-        _site = site
-        _catalog = StateObject(wrappedValue: Catalog(url: site.wrappedValue.home, page: .home))
+@MainActor
+private final class HomeSource: ObservableObject {
+    @Published private(set) var site: Site
+    private(set) var catalog: Catalog?
+
+    init(_ site: Site) {
+        self.site = site
+        catalog = site == .jmcomic ? nil : Catalog(url: site.home, page: .home)
     }
-    var body: some View { SiteTabs(site: $site, catalog: catalog) }
+
+    func select(_ selected: Site) {
+        catalog = selected == .jmcomic ? nil : Catalog(url: selected.home, page: .home)
+        site = selected
+    }
 }
 
 private struct SiteTabs: View {
-    @Binding var site: Site
-    let catalog: Catalog?
-    @EnvironmentObject private var library: FilmLibrary
+    @StateObject private var home: HomeSource
+    private var site: Site { home.site }
+    private var catalog: Catalog? { home.catalog }
     @Environment(\.horizontalSizeClass) private var contentSizeClass
     @State private var tab = LibraryTab.home
     @StateObject private var previews = CardPreviewSelection()
-    @State private var query = ""
-    @State private var submitted: SubmittedSearch?
-    @State private var queryBeforeDetail: String?
 
-    @State private var comicSearch: String?
+    init(initialSite: Site) {
+        _home = StateObject(wrappedValue: HomeSource(initialSite))
+    }
+
+    private var homeSelection: Binding<Site> {
+        Binding(get: { site }, set: { selected in
+            guard selected != site else { return }
+            previews.stopAll.send()
+            home.select(selected)
+        })
+    }
 
     var body: some View {
         TabView(selection: $tab) {
             Tab("首页", systemImage: "house", value: .home) {
                 tabPage { open in
-                    if let catalog { HomeView(catalog: catalog, site: $site, openDetail: open) }
+                    if let catalog { HomeView(catalog: catalog, site: homeSelection, openDetail: open) }
                     else {
-                        ComicBrowser(site.home, title: "首页", homeSite: $site)
+                        ComicBrowser(site.home, title: "首页", homeSite: homeSelection)
                     }
-                }
+                }.id(site)
             }
             Tab("发现", systemImage: "safari", value: .discover) {
                 tabPage { open in
                     if site == .hanime1 { HanimeDiscoverView(openDetail: open) }
                     else if let catalog { DiscoverView(catalog: catalog) }
                     else { ComicDiscoverView() }
-                }
+                }.id(site)
             }
             Tab("收藏", systemImage: "heart", value: .favorites) {
                 tabPage { open in FavoritesView(openDetail: open) }
             }
             Tab("我的", systemImage: "person.crop.circle", value: .mine) {
-                tabPage { open in MineView(openDetail: open) }
+                tabPage { _ in MineView() }
             }
             Tab(value: .search, role: .search) {
-                tabPage { open in
-                    Group {
-                        if let catalog {
-                            FilmSearchView(catalog: catalog, query: query, submitted: submitted, search: performSearch) { film in
-                                queryBeforeDetail = query
-                                open(film)
-                            }
-                        } else if let comicSearch {
-                            ComicBrowser(site.searchURL(for: comicSearch), title: "搜索").id(comicSearch)
-                        } else {
-                            ContentUnavailableView("搜索漫画", systemImage: "magnifyingglass",
-                                                   description: Text("输入作品名或作者搜索禁漫天堂。"))
-                        }
-                    }
-                    .toolbar(.visible, for: .tabBar)
-                    .onAppear {
-                        if let previous = queryBeforeDetail {
-                            query = previous
-                            queryBeforeDetail = nil
-                        }
-                    }
-                }
-                .searchable(text: $query, prompt: site == .jmcomic ? "搜索禁漫天堂" : site == .hanime1 ? "搜索 Hanime1 片名" : "片名或番号")
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .onSubmit(of: .search) { performSearch(query) }
+                LibrarySearchTab(homeCatalog: catalog)
+                    .environment(\.horizontalSizeClass, contentSizeClass)
             }
         }
         .tabViewStyle(.tabBarOnly)
@@ -102,36 +86,16 @@ private struct SiteTabs: View {
         .tint(rose)
         .environmentObject(previews)
         .onChange(of: tab) { previews.stopAll.send() }
-        .onChange(of: query) { _, value in
-            if queryBeforeDetail == nil && value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                submitted = nil
-                comicSearch = nil
-            }
-        }
-    }
-
-    private func performSearch(_ value: String) {
-        let keyword = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !keyword.isEmpty else { return }
-        query = keyword
-        guard let catalog else {
-            comicSearch = keyword
-            library.recordSearch(keyword)
-            return
-        }
-        let terms = library.searchScript.terms(for: keyword)
-        let results = Catalog(url: catalog.searchURL(for: terms.first),
-                              fallbackSearchURL: terms.fallback.map { catalog.searchURL(for: $0) })
-        submitted = SubmittedSearch(keyword: keyword, results: results)
-        library.recordSearch(keyword)
     }
 
     private func tabPage<Content: View>(@ViewBuilder _ content: @escaping (@escaping (Film) -> Void) -> Content) -> some View {
-        LibraryPage(content: content).environment(\.horizontalSizeClass, contentSizeClass)
+        LibraryPage { push in content { push(.detail($0)) } }.environment(\.horizontalSizeClass, contentSizeClass)
     }
 }
 
 enum LibraryRoute: Hashable {
+    case history
+    case searchResults(Site, String)
     case comicAlbum(ComicLink)
     case comicChapter(ComicLink, [ComicLink], ComicLink)
     case comicCategory(CatalogLink)
@@ -141,8 +105,8 @@ enum LibraryRoute: Hashable {
     case directory(CatalogLink, CatalogPage)
 }
 
-private struct LibraryPage<Content: View>: View {
-    let content: (@escaping (Film) -> Void) -> Content
+struct LibraryPage<Content: View>: View {
+    let content: (@escaping (LibraryRoute) -> Void) -> Content
     @EnvironmentObject private var library: FilmLibrary
     @EnvironmentObject private var previews: CardPreviewSelection
     @State private var path: [LibraryRoute] = []
@@ -153,11 +117,14 @@ private struct LibraryPage<Content: View>: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            content { push(.detail($0)) }
+            content(push)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(ink.ignoresSafeArea())
                 .navigationDestination(for: LibraryRoute.self) { route in
                     switch route {
+                    case .history: LibraryHistoryView()
+                    case .searchResults(let site, let term):
+                        SiteSearchResults(site: site, keyword: term, script: library.searchScript, openDetail: { push(.detail($0)) })
                     case .comicAlbum(let book):
                         ComicBrowser(book.url, title: book.name, book: book)
                     case .comicChapter(let book, let chapters, let chapter):
@@ -253,7 +220,7 @@ private struct RemoteListing: View {
     var body: some View { ListingResults(catalog: catalog, openDetail: openDetail) }
 }
 
-private struct ListingResults: View {
+struct ListingResults: View {
     @ObservedObject var catalog: Catalog
     var browsesGenres = false
     let openDetail: (Film) -> Void
@@ -500,12 +467,18 @@ private struct MineView: View {
     @EnvironmentObject private var library: FilmLibrary
     @AppStorage("player.rate") private var rate = 1.0
     @AppStorage("library.cardPreviews") private var cardPreviews = true
-    @State private var confirmClear = false
-    let openDetail: (Film) -> Void
+    @AppStorage("library.startupSite") private var startup = Site.startupChoice
 
     var body: some View {
         List {
             Section {
+                NavigationLink(value: LibraryRoute.history) { Label("历史记录", systemImage: "clock.arrow.circlepath") }
+            }
+            Section {
+                Picker("启动时打开", selection: $startup) {
+                    Text("每次选择站点").tag("choose")
+                    ForEach(Site.allCases, id: \.self) { Text($0.title).tag($0.rawValue) }
+                }.pickerStyle(.navigationLink)
                 Toggle("轻点卡片预览", isOn: $cardPreviews)
             } header: {
                 Text("浏览偏好")
@@ -529,133 +502,8 @@ private struct MineView: View {
             Section {
                 LabeledContent("版本", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—")
             }
-            if !library.comicHistory.isEmpty {
-                Section("阅读记录") {
-                    ForEach(library.comicHistory) { mark in
-                        NavigationLink(value: LibraryRoute.comic(mark.chapter.readerURL, mark)) {
-                            VStack(alignment: .leading) {
-                                Text(mark.book.name)
-                                Text(mark.label).font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-            }
-            Section {
-                if library.history.isEmpty {
-                    Text("暂无观看记录").foregroundStyle(.secondary)
-                } else {
-                    ForEach(library.history) { entry in
-                        Button { openDetail(entry.film) } label: {
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text(entry.film.title).lineLimit(2).foregroundStyle(.primary)
-                                Text(entry.film.code + " · " + PlayerPreferences.clock(entry.seconds))
-                                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
-                        }.buttonStyle(.plain)
-                    }
-                }
-            } header: {
-                HStack {
-                    Text("观看记录")
-                    Spacer()
-                    if !library.history.isEmpty || !library.comicHistory.isEmpty { Button("清空") { confirmClear = true } }
-                }
-            }
         }
         .scrollContentBackground(.hidden)
         .navigationTitle("我的")
-        .confirmationDialog("清空本机观看与阅读记录？", isPresented: $confirmClear, titleVisibility: .visible) {
-            Button("清空记录", role: .destructive) { library.clearHistory() }
-            Button("取消", role: .cancel) {}
-        }
-    }
-}
-
-private struct FilmSearchView: View {
-    @ObservedObject var catalog: Catalog
-    let query: String
-    let submitted: SubmittedSearch?
-    @EnvironmentObject private var library: FilmLibrary
-    @State private var confirmClear = false
-    let search: (String) -> Void
-    let openDetail: (Film) -> Void
-    private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
-
-    private var matches: [Film] {
-        let terms = library.searchScript.terms(for: term)
-        let first = localMatches(terms.first)
-        if first.isEmpty, let fallback = terms.fallback { return localMatches(fallback) }
-        return first
-    }
-
-    private func localMatches(_ keyword: String) -> [Film] {
-        var seen = Set<String>()
-        return (catalog.films + library.favorites + library.history.map(\.film)).filter {
-            $0.site == catalog.site &&
-                ($0.title.localizedCaseInsensitiveContains(keyword) || $0.code.localizedCaseInsensitiveContains(keyword)) &&
-                seen.insert($0.libraryKey).inserted
-        }
-    }
-
-    var body: some View {
-        ZStack {
-            if term.isEmpty {
-                if library.searchHistory.isEmpty {
-                    ContentUnavailableView("搜索影片", systemImage: "magnifyingglass", description: Text("输入片名或番号搜索全站。"))
-                } else {
-                    historyList
-                }
-            } else if let submitted, submitted.keyword == term {
-                ListingResults(catalog: submitted.results, openDetail: openDetail)
-                    .id(ObjectIdentifier(submitted.results))
-            } else if !matches.isEmpty {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack {
-                            Text("本机匹配").font(.headline)
-                            Spacer()
-                            Button("搜索全站") { search(term) }
-                        }
-                        FilmGrid(films: matches, openDetail: openDetail)
-                    }.padding(18).frame(maxWidth: 1040)
-                }
-            } else {
-                ContentUnavailableView {
-                    Label("搜索「" + term + "」", systemImage: "magnifyingglass")
-                } actions: { Button("搜索全站") { search(term) }.buttonStyle(.glass) }
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .navigationTitle("搜索")
-        .scrollDismissesKeyboard(.interactively)
-        .confirmationDialog("清空本机搜索历史？", isPresented: $confirmClear, titleVisibility: .visible) {
-            Button("清空搜索历史", role: .destructive) { library.clearSearchHistory() }
-            Button("取消", role: .cancel) {}
-        }
-    }
-
-    private var historyList: some View {
-        List {
-            Section {
-                ForEach(library.searchHistory, id: \.self) { item in
-                    Button { search(item) } label: {
-                        Label(item, systemImage: "clock.arrow.circlepath")
-                            .frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
-                    }
-                    .buttonStyle(.plain)
-                    .swipeActions {
-                        Button("删除", role: .destructive) { library.removeSearch(item) }
-                    }
-                }
-            } header: {
-                HStack {
-                    Text("搜索历史")
-                    Spacer()
-                    Button("清空") { confirmClear = true }
-                }
-            }
-        }.scrollContentBackground(.hidden)
     }
 }

@@ -90,6 +90,9 @@
     function albumDetails() {
       const values = selector => [...new Set([...document.querySelectorAll(selector)].map(text).filter(Boolean))];
       const cover = document.querySelector('img#album_photo_cover, #album_photo_cover img') ||
+        [...document.querySelectorAll('.thumb-overlay img, img[itemprop="image"]')].find(img =>
+          [img.dataset.original, img.dataset.src, img.getAttribute("src")].some(src =>
+            src && new RegExp("/albums/" + albumID + "(?:[_.-]|$)").test(src))) ||
         document.querySelector('[itemtype$="/Book"] img[itemprop="image"], .read-block img[itemprop="image"]');
       const desc = document.querySelector('.intro-collapse-content, #intro-block [itemprop="description"], [itemprop="description"]') ||
         [...document.querySelectorAll("h2, #intro-block .p-t-5")].find(el => /^(?:敘述|叙述|簡介|简介)\s*[:：]/.test(text(el)));
@@ -103,6 +106,11 @@
         comments: [...comments.values()], commentState, moreComments
       };
     }
+    const randomLabel = /^(?:隨便看|随便看|隨機(?:漫畫|作品)?|随机(?:漫画|作品)?)$/;
+    function randomEntry(a) {
+      return [a.title, a.getAttribute("aria-label"), a.querySelector("img")?.alt, text(a)]
+        .some(label => randomLabel.test(label?.trim()));
+    }
     const links = (selector, section) => {
       const result = new Map();
       for (const a of document.querySelectorAll(selector)) {
@@ -111,12 +119,18 @@
         const parts = u.pathname.split("/").filter(Boolean);
         if (parts[0] === "jm" && location.hostname === "localhost") parts.shift();
         if (u.origin !== location.origin || parts[0] !== section || !/^\d+$/.test(parts[1])) continue;
-        if (result.has(parts[1])) continue;
         const img = a.querySelector("img");
-        const name = text(a.querySelector("h3, .title")) || img?.alt?.trim() || a.title || text(a);
+        const name = text(a.querySelector("h3, .title")) || img?.alt?.trim() || a.title || text(a) ||
+          text(a.closest(".thumb-overlay-albums")?.querySelector(".title, .video-title"));
         const src = img?.dataset.original || img?.dataset.src || img?.getAttribute("src");
         const imageURL = src && URL.parse(src, location.href);
         const cover = imageURL && /^https?:$/.test(imageURL.protocol) ? imageURL.href : null;
+        if (section === "album" && (!name || randomEntry(a) || !img)) continue;
+        if (result.has(parts[1])) {
+          const earlier = result.get(parts[1]);
+          if (!earlier.cover && cover) earlier.cover = cover;
+          continue;
+        }
         const link = { url: u.href, name: name || parts[1], cover };
         if (section === "photo") {
           const order = a.closest("[data-index]")?.dataset.index;
@@ -126,6 +140,58 @@
       }
       return [...result.values()];
     };
+    function listingNavigation() {
+      const current = new URL(location.href);
+      const number = s => /^\d+$/.test(s) && Number.isSafeInteger(+s) && +s > 0 ? +s : null;
+      const pageKey = "page";
+      const sortKeys = ["o", "sort", "order", "order_by", "t"];
+      const address = (raw, keys) => {
+        if (!raw || raw === "#") return null;
+        const target = URL.parse(raw, current);
+        if (!target || target.origin !== current.origin || target.pathname.replace(/\/$/, "") !== current.pathname.replace(/\/$/, "")) return null;
+        for (const [key, value] of target.searchParams) {
+          if (!keys.includes(key) && current.searchParams.get(key) !== value) return null;
+        }
+        for (const [key, value] of current.searchParams) {
+          if (!keys.includes(key) && !target.searchParams.has(key)) target.searchParams.append(key, value);
+        }
+        target.hash = "";
+        return target;
+      };
+      const currentPage = number(current.searchParams.get(pageKey)) || 1;
+      const pages = [...document.querySelectorAll('.pagination a[href], .page-item a[href], .pageination a[href], a[rel~="next"], link[rel~="next"], [rel~="last"][href]')]
+        .map(a => ({ a, url: address(a.getAttribute("href"), [pageKey]) })).filter(p => p.url);
+      const next = pages.find(p => number(p.url.searchParams.get(pageKey)) === currentPage + 1);
+      const last = pages.find(p => p.a.relList.contains("last") || /末[頁页]|尾[頁页]|最後一?[頁页]|最后一?[頁页]|last/i.test(p.a.title || text(p.a)));
+      const field = document.querySelector('.pagination input[name="page"], form input[name="page"]');
+      const sorts = new Map();
+      let selectedSort = null;
+      for (const item of document.querySelectorAll('a[href], select option')) {
+        const select = item.closest("select");
+        const parent = item.closest('.dropdown-menu, .sort, .sorting, .sort-by, [class*="order-by"]');
+        const raw = select ? item.value : item.getAttribute("href");
+        const selectKey = select?.name;
+        let target;
+        if (select && sortKeys.includes(selectKey) && /^[\w-]*$/.test(raw)) {
+          target = new URL(current);
+          if (raw) target.searchParams.set(selectKey, raw);
+          else target.searchParams.delete(selectKey);
+        } else {
+          if (!raw || (!/[?&](?:o|sort|order|order_by|t)=/.test(raw) &&
+              !(parent && sortKeys.some(k => current.searchParams.has(k)) && /默认|默認|最新/.test(text(item))))) continue;
+          target = address(raw, [...sortKeys, pageKey]);
+        }
+        const name = text(item) || item.title;
+        if (!target || !name || name.length > 40) continue;
+        target.searchParams.delete(pageKey);
+        if (!sorts.has(target.href)) sorts.set(target.href, { name, url: target.href });
+        if (item.matches('.active, [aria-current="true"], option:checked') || item.parentElement?.matches("li.active") ||
+            sortKeys.every(key => target.searchParams.get(key) === current.searchParams.get(key))) selectedSort = name;
+      }
+      return { next: next?.url.href, controls: { sorts: [...sorts.values()], selectedSort, currentPage,
+        lastPage: number(last?.url.searchParams.get(pageKey)) || number(field?.max),
+        pageURL: pages.some(p => number(p.url.searchParams.get(pageKey))) || field ? current.href : null } };
+    }
     function chapterNumber(name) {
       const match = name.normalize("NFKC").match(/^(?:第\s*([\d.零〇一二两兩三四五六七八九十百千]+)\s*[話话章回集卷]|(?:ch(?:apter)?\.?\s*)?(\d+(?:\.\d+)?)(?=\s|[.、:：-]|$))/i);
       if (!match) return null;
@@ -266,12 +332,14 @@
         return { kind: "pending", url };
       }
       const books = links('.thumb-overlay-albums a[href], a[href*="/album/"]:has(img)', "album");
-      if (!books.length) {
+      const random = [...document.querySelectorAll("a[href]")].find(a => randomEntry(a) &&
+        a.origin === location.origin && /\/(?:album\/\d+|random)(?:\/|$)/.test(a.pathname));
+      const navigation = listingNavigation();
+      if (!books.length && !random) {
         const empty = /(?:沒有|没有|未)(?:找到|搜到)|(?:沒有|没有)(?:搜尋|搜索)結果|no results/i.test(document.body.innerText);
-        return { kind: empty ? "empty" : "pending", url };
+        return { kind: empty ? "empty" : "pending", url, ...navigation };
       }
-      const next = document.querySelector('a[rel~="next"], .pagination li.next a, .pagination .active + li a');
-      return { kind: "listing", url, books, next: next?.href };
+      return { kind: "listing", url, books, random: random?.href, ...navigation };
     }
     function publish() {
       timer = 0;

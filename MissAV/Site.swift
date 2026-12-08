@@ -3,6 +3,11 @@ import Foundation
 enum Site: String, CaseIterable {
     case missav, hanime1, jmcomic
 
+    static var startupChoice: String {
+        let defaults = UserDefaults.standard
+        return defaults.string(forKey: "library.startupSite") ?? defaults.string(forKey: "library.site") ?? "choose"
+    }
+
     var title: String {
         switch self {
         case .missav: "MissAV"
