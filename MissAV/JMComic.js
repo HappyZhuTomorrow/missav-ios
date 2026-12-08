@@ -16,7 +16,24 @@
       'html[data-jm-surface="reader"] :is(body, [data-jm-part])::after { content: none !important; }',
     'html[data-jm-surface="reader"] [data-jm-part="media"] {' +
       'width: 100% !important; max-width: 960px !important; height: auto !important;' +
-      'position: static !important; margin: 0 auto !important; padding: 0 !important; vertical-align: top !important; }'
+      'position: static !important; margin: 0 auto !important; padding: 0 !important; vertical-align: top !important; }',
+    `html[data-jm-surface="reader"] body [data-jm-waiting] {
+      display: block !important; height: var(--jm-slot, min(125vw, 80svh)) !important;
+      overflow: hidden !important; opacity: 0 !important; }
+    html[data-jm-surface="reader"] body [data-jm-part="placeholder"] {
+      box-sizing: border-box !important; display: grid !important; place-content: center; justify-items: center;
+      gap: 10px; width: min(100%, 960px) !important; height: var(--jm-slot, min(125vw, 80svh)) !important;
+      margin: 0 auto calc(0px - var(--jm-slot, min(125vw, 80svh))) !important; padding: 0 !important;
+      background: #17171b !important; color: #c8c5ca; border: 0; position: relative; z-index: 1;
+      font: 14px system-ui; pointer-events: none; content-visibility: auto; }
+    html[data-jm-surface="reader"] body [data-jm-part="placeholder"]:disabled::before {
+      content: "" !important; width: 24px; height: 24px; border: 2px solid #57545a;
+      border-top-color: #ff94c4; border-radius: 50%; animation: jm-spin .85s linear infinite; }
+    html[data-jm-surface="reader"] body [data-jm-part="placeholder"]:enabled { pointer-events: auto; }
+    @keyframes jm-spin { to { transform: rotate(1turn); } }
+    @media (prefers-reduced-motion: reduce) {
+      html[data-jm-surface="reader"] body [data-jm-part="placeholder"]:disabled::before { animation: none; }
+    }`
   ].join('\n'));
   document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
 
@@ -263,7 +280,165 @@
     }
     let elements = [], dirty = true, timer = 0, previous, tracking = false, target = null;
     let parts = new Set();
-    const mediaSelector = 'img[data-page], img[id^="album_photo"], img[data-original], canvas';
+    const pageMedia = new Map();
+    const placeholders = new Map();
+    const warmed = new Map();
+    const decoded = new WeakMap();
+    const painted = new WeakMap();
+    const lookAhead = 3;
+    let priorityPage = null;
+    let sampleContext;
+    const mediaSelector = 'img[data-page], img[id^="album_photo"], img[data-original], img[data-src], img[loading="lazy"], canvas';
+
+    function showPlaceholder(page, failed = false) {
+      let indicator = placeholders.get(page);
+      if (!indicator) {
+        indicator = document.createElement("button");
+        indicator.type = "button";
+        indicator.hidden = true; // Only the reader stylesheet shows this element.
+        indicator.dataset.jmPart = "placeholder";
+        const image = pageMedia.get(page).find(node => Number(node.getAttribute("width")) > 0 &&
+          Number(node.getAttribute("height")) > 0);
+        if (image) {
+          const ratio = Number(image.getAttribute("height")) / Number(image.getAttribute("width"));
+          if (Number.isFinite(ratio) && ratio > 0.1 && ratio < 20) {
+            const height = `min(${ratio * 100}vw, ${ratio * 960}px)`;
+            page.style.setProperty("--jm-slot", height);
+            indicator.style.setProperty("--jm-slot", height);
+          }
+        }
+        page.setAttribute("data-jm-waiting", "");
+        page.before(indicator);
+        placeholders.set(page, indicator);
+      }
+      const label = failed ? "图片加载失败，轻点重试" : "正在加载图片";
+      if (indicator.textContent !== label) {
+        indicator.disabled = !failed;
+        indicator.textContent = label;
+      }
+    }
+
+    function clearPlaceholder(page) {
+      placeholders.get(page)?.remove();
+      placeholders.delete(page);
+      page.removeAttribute("data-jm-waiting");
+    }
+
+    function imageSource(img) {
+      const raw = img.dataset.original || img.dataset.src || img.currentSrc || img.getAttribute("src");
+      return raw && URL.parse(raw, document.baseURI)?.href;
+    }
+
+    function prepareImage(img, source, priority) {
+      if (img.loading === "lazy") img.loading = "eager";
+      if (!source) return;
+      if (img.currentSrc === source || img.src === source) {
+        if (priority === "high") img.fetchPriority = "high";
+        return;
+      }
+      // Warm the same image request. Let the site's lazy loader display or paint it.
+      if (!/^https?:/.test(source)) return;
+      let probe = warmed.get(source);
+      if (!probe) {
+        probe = new Image();
+        if (img.crossOrigin !== null) probe.crossOrigin = img.crossOrigin;
+        probe.referrerPolicy = img.referrerPolicy;
+        probe.fetchPriority = priority;
+        probe.onload = probe.onerror = schedule;
+        warmed.set(source, probe);
+        probe.src = source;
+        // jQuery lazyload uses "appear" to run the site's own load and canvas callbacks.
+        img.dispatchEvent(new Event("appear"));
+      } else if (priority === "high") probe.fetchPriority = "high";
+    }
+
+    function imageState(img, source) {
+      const displayed = img.currentSrc;
+      const alternate = (img.src === source && !!(img.srcset || img.closest("picture"))) ||
+        (/^(blob:|data:image\/)/i.test(displayed) && img.naturalWidth >= 32 && img.naturalHeight >= 32);
+      if (!displayed || !img.complete || (displayed !== source && !alternate)) {
+        const probe = warmed.get(source);
+        return probe?.complete && !probe.naturalWidth ? "failed" : "loading";
+      }
+      if (!img.naturalWidth) return "failed";
+      if (img.naturalWidth < 2 || img.naturalHeight < 2) return "loading";
+      let state = decoded.get(img);
+      if (state?.source !== displayed) {
+        state = { source: displayed, status: "loading" };
+        decoded.set(img, state);
+        img.decode().then(() => { state.status = "ready"; }, () => { state.status = "failed"; }).finally(schedule);
+      }
+      return state.status;
+    }
+
+    // A canvas can be inserted before the site draws the reconstructed page.
+    function canvasReady(canvas) {
+      if (!canvas.width || !canvas.height || !canvas.getClientRects().length) return false;
+      const size = canvas.width + "x" + canvas.height;
+      if (painted.get(canvas) === size) return true;
+      if (!sampleContext) {
+        const sample = document.createElement("canvas");
+        sample.width = sample.height = 1;
+        sampleContext = sample.getContext("2d", { willReadFrequently: true });
+      }
+      try {
+        sampleContext.canvas.width = 1; // Also resets origin cleanliness between pages.
+        sampleContext.drawImage(canvas, 0, 0, 1, 1);
+        if (!sampleContext.getImageData(0, 0, 1, 1).data[3]) return false;
+      } catch (error) {
+        // Drawing cross-origin pixels taints the sample and also proves that it was painted.
+        if (error.name !== "SecurityError") return false;
+      }
+      painted.set(canvas, size);
+      return true;
+    }
+
+    function releasePreloads(keep) {
+      for (const [source, probe] of warmed) {
+        if (keep.has(source)) continue;
+        probe.onload = probe.onerror = null;
+        if (!probe.complete) probe.removeAttribute("src");
+        warmed.delete(source);
+      }
+    }
+
+    function preparePages(first, includeVisible = false) {
+      const keep = new Set();
+      let last = first;
+      while (includeVisible && last < elements.length && elements[last].getBoundingClientRect().top < window.innerHeight) last++;
+      for (let i = first - 1; i < Math.min(last + lookAhead, elements.length); i++) {
+        const page = elements[i];
+        const media = pageMedia.get(page);
+        if (!media) break;
+        const images = media.filter(node => node instanceof HTMLImageElement);
+        const canvases = media.filter(node => node instanceof HTMLCanvasElement && node.getClientRects().length);
+        const states = images.map(img => {
+          const src = imageSource(img);
+          keep.add(src);
+          prepareImage(img, src, i === first - 1 ? "high" : "low");
+          return imageState(img, src);
+        });
+        const ready = canvases.length ? canvases.every(canvasReady) :
+          images.some((img, index) => states[index] === "ready" && img.getClientRects().length);
+        const failed = !ready && states.includes("failed");
+        if (ready) {
+          if (placeholders.has(page)) clearPlaceholder(page);
+        } else {
+          showPlaceholder(page, failed);
+          if (canvases.length && !failed) {
+            // A canvas paint emits no DOM event. Only poll while the page is on screen.
+            const rect = page.getBoundingClientRect();
+            if (rect.bottom > 0 && rect.top < window.innerHeight) schedule();
+          }
+        }
+        if (page === priorityPage) {
+          if (!ready && !failed) break;
+          priorityPage = null;
+        }
+      }
+      releasePreloads(keep);
+    }
+
     function pages() {
       if (dirty) {
         const containers = new Set(), keep = new Set();
@@ -272,9 +447,12 @@
           if (item.closest(".thewayhome, .owl-item.cloned")) continue;
           const page = item.closest(".scramble-page") || item.closest(".owl-item .center") || item;
           if (containers.has(page)) continue;
-          const media = page.matches(mediaSelector) ? [page] : page.querySelectorAll(mediaSelector);
+          const media = page.matches(mediaSelector) ? [page] : [...page.querySelectorAll(mediaSelector)];
           if (!media.length) continue;
           containers.add(page);
+          const isNew = !pageMedia.has(page);
+          pageMedia.set(page, media);
+          if (isNew) showPlaceholder(page);
           for (const image of media) {
             image.dataset.jmPart = "media";
             keep.add(image);
@@ -285,6 +463,11 @@
           }
         }
         for (const node of parts) if (!keep.has(node)) node.removeAttribute("data-jm-part");
+        for (const page of pageMedia.keys()) {
+          if (containers.has(page)) continue;
+          clearPlaceholder(page);
+          pageMedia.delete(page);
+        }
         parts = keep;
         elements = [...containers];
         dirty = false;
@@ -300,6 +483,15 @@
       window.scrollBy(0, rect.top + rect.height * fraction);
       return rect.height > 24;
     }
+    function firstVisibleIndex(list) {
+      let lo = 0, hi = list.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (list[mid].getBoundingClientRect().bottom <= 1) lo = mid + 1;
+        else hi = mid;
+      }
+      return Math.min(lo, list.length - 1);
+    }
     function position(list) {
       // The first visible page is the anchor; keep an offset within tall pages.
       const root = document.scrollingElement;
@@ -307,15 +499,10 @@
         const last = list.at(-1).getBoundingClientRect();
         if (last.height > 24) return { page: list.length, fraction: Math.min(0.999, Math.max(0, -last.top / last.height)) };
       }
-      let lo = 0, hi = list.length;
-      while (lo < hi) {
-        const mid = (lo + hi) >> 1;
-        if (list[mid].getBoundingClientRect().bottom <= 1) lo = mid + 1;
-        else hi = mid;
-      }
-      const rect = list[lo]?.getBoundingClientRect();
+      const index = firstVisibleIndex(list);
+      const rect = list[index]?.getBoundingClientRect();
       if (!rect || rect.height <= 24 || rect.top >= window.innerHeight) return null;
-      return { page: lo + 1, fraction: Math.min(0.999, Math.max(0, Math.round(-1000 * rect.top / rect.height) / 1000)) };
+      return { page: index + 1, fraction: Math.min(0.999, Math.max(0, Math.round(-1000 * rect.top / rect.height) / 1000)) };
     }
     function snapshot() {
       const url = location.href;
@@ -349,10 +536,11 @@
           root.removeAttribute("data-jm-surface");
           return { kind: "pending", url };
         }
+        preparePages(target?.page ?? firstVisibleIndex(list) + 1, !target);
         if (target && move(target.page, target.fraction)) {
           // Re-anchor when earlier lazy images gain their dimensions.
           if (target.until === undefined) target.until = performance.now() + 1400;
-          if (performance.now() >= target.until) target = null;
+          if (performance.now() >= target.until && (!priorityPage || performance.now() >= target.until + 10000)) target = null;
           else schedule();
         }
         return { kind: "reader", url, count: list.length, position: position(list), tracking: tracking && !target };
@@ -383,7 +571,7 @@
       if (value !== previous) { previous = value; handler().postMessage(value); }
     }
     function schedule() { if (!timer) timer = setTimeout(publish, 140); }
-    function releaseAnchor() { target = null; schedule(); }
+    function releaseAnchor() { target = null; priorityPage = null; schedule(); }
     window.jmReader = {
       refresh() { previous = undefined; dirty = true; schedule(); },
       confirmAge() {
@@ -398,12 +586,17 @@
       loadComments,
       start(page, fraction) {
         tracking = true;
-        if (page > 0) target = { page, fraction };
+        if (page > 0) {
+          target = { page, fraction };
+          priorityPage = pages()[page - 1];
+        }
         schedule();
       },
       jump(page) {
         if (!Number.isInteger(page) || page < 1 || page > pages().length) return;
         target = { page, fraction: 0 };
+        priorityPage = pages()[page - 1];
+        preparePages(page);
         move(page, 0);
         schedule();
       }
@@ -426,7 +619,9 @@
       schedule();
     })
       .observe(document.documentElement, { childList: true, subtree: true, attributes: true,
-        attributeFilter: ["class", "style", "hidden", "open", "data-page", "data-original"] });
+        attributeFilter: ["class", "style", "hidden", "open", "data-page", "data-original", "data-src", "src", "srcset", "width", "height"] });
+    document.addEventListener("load", schedule, true);
+    document.addEventListener("error", schedule, true);
     let tapStart = null;
     document.addEventListener("pointerdown", event => {
       tapStart = event.isPrimary ? { x: event.clientX, y: event.clientY, time: performance.now() } : null;
@@ -439,6 +634,21 @@
       if (document.documentElement.dataset.jmSurface !== "reader") return;
       event.preventDefault();
       event.stopImmediatePropagation();
+      const indicator = event.target.closest?.('[data-jm-part="placeholder"]:enabled');
+      if (indicator) {
+        const page = indicator.nextElementSibling;
+        for (const img of pageMedia.get(page) ?? []) {
+          if (!(img instanceof HTMLImageElement)) continue;
+          const source = imageSource(img);
+          warmed.delete(source);
+          decoded.delete(img);
+          if (source && (img.src === source || img.currentSrc === source)) img.src = source;
+          else img.dispatchEvent(new Event("appear"));
+        }
+        tapStart = null;
+        schedule();
+        return;
+      }
       const tap = tapStart;
       tapStart = null;
       if (!tap || performance.now() - tap.time > 600) return;
@@ -454,7 +664,10 @@
     window.addEventListener("touchstart", releaseAnchor, { passive: true });
     window.addEventListener("wheel", releaseAnchor, { passive: true });
     window.addEventListener("pageshow", () => window.jmReader.refresh());
-    window.addEventListener("pagehide", () => document.documentElement.removeAttribute("data-jm-surface"));
+    window.addEventListener("pagehide", () => {
+      releasePreloads(new Set());
+      document.documentElement.removeAttribute("data-jm-surface");
+    });
     schedule();
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", initialize, { once: true });
