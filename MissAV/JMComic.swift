@@ -1,30 +1,6 @@
 import SwiftUI
 import WebKit
 
-struct ComicLink: Hashable, Codable, Identifiable {
-    let url: URL
-    let name: String
-    var cover: URL? = nil
-
-    func number(in section: String) -> String? {
-        guard Site.jmcomic.allows(url) else { return nil }
-        var parts = Array(url.pathComponents.dropFirst())
-        if url.host == "localhost", parts.first == "jm" { parts.removeFirst() }
-        guard parts.count >= 2, parts[0] == section, !parts[1].isEmpty,
-              parts[1].utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
-        return parts[1]
-    }
-
-    var id: String { number(in: "album") ?? number(in: "photo") ?? url.absoluteString }
-    var readerURL: URL {
-        var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)!
-        var query = (parts.queryItems ?? []).filter { $0.name != "read_mode" }
-        query.append(URLQueryItem(name: "read_mode", value: "read-by-full"))
-        parts.queryItems = query
-        return parts.url ?? url
-    }
-}
-
 struct ComicPosition: Hashable, Codable {
     let page: Int
     let fraction: Double
@@ -87,6 +63,7 @@ final class ComicSession: WebSession, ObservableObject, WKScriptMessageHandler, 
     private var resumeChapter: ComicLink?
     private var startAtFirstPageID: String?
     private var offeredVerification = false
+    private let entryBook: ComicLink?
     private(set) var book: ComicLink?
     private(set) var chapters: [ComicLink] = []
     private var startedReading = false
@@ -98,6 +75,7 @@ final class ComicSession: WebSession, ObservableObject, WKScriptMessageHandler, 
     init(url: URL, book: ComicLink?, chapters: [ComicLink], resumeChapter: ComicLink? = nil, fallback: URL? = nil) {
         requestedURL = url
         fallbackSearchURL = fallback
+        entryBook = book
         self.book = book
         self.chapters = chapters
         self.resumeChapter = resumeChapter
@@ -334,8 +312,10 @@ final class ComicSession: WebSession, ObservableObject, WKScriptMessageHandler, 
         case .album:
             let link = ComicLink(url: incoming.url, name: incoming.title ?? "漫画")
             guard link.number(in: "album") != nil else { return }
-            let listingCover = book?.id == link.id ? book?.cover : nil
-            book = ComicLink(url: link.url, name: link.name, cover: listingCover ?? incoming.details?.cover)
+            let original = entryBook?.id == link.id ? entryBook : nil
+            let pinned = original?.sourcePoster
+            book = ComicLink(url: link.url, name: link.name, cover: pinned ?? incoming.details?.cover,
+                             listedCover: pinned == nil ? nil : original?.listedCover)
             chapters = (incoming.chapters ?? []).filter { $0.number(in: "photo") != nil }
             if let resumeChapter {
                 self.resumeChapter = nil

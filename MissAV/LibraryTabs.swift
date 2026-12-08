@@ -38,6 +38,7 @@ private struct SiteTabs: View {
     private var catalog: Catalog? { home.catalog }
     @Environment(\.horizontalSizeClass) private var contentSizeClass
     @State private var tab = LibraryTab.home
+    @State private var tabsAtDetail: Set<LibraryTab> = []
     @StateObject private var previews = CardPreviewSelection()
 
     init(initialSite: Site) {
@@ -55,7 +56,7 @@ private struct SiteTabs: View {
     var body: some View {
         TabView(selection: $tab) {
             Tab("首页", systemImage: "house", value: .home) {
-                tabPage { open in
+                tabPage(.home) { open in
                     if let catalog { HomeView(catalog: catalog, site: homeSelection, openDetail: open) }
                     else {
                         ComicBrowser(site.home, title: "首页", homeSite: homeSelection)
@@ -63,33 +64,39 @@ private struct SiteTabs: View {
                 }.id(site)
             }
             Tab("发现", systemImage: "safari", value: .discover) {
-                tabPage { open in
+                tabPage(.discover) { open in
                     if site == .hanime1 { HanimeDiscoverView(openDetail: open) }
                     else if let catalog { DiscoverView(catalog: catalog) }
                     else { ComicDiscoverView() }
                 }.id(site)
             }
             Tab("收藏", systemImage: "heart", value: .favorites) {
-                tabPage { open in FavoritesView(openDetail: open) }
+                tabPage(.favorites) { open in FavoritesView(openDetail: open) }
             }
             Tab("我的", systemImage: "person.crop.circle", value: .mine) {
-                tabPage { _ in MineView() }
+                tabPage(.mine) { _ in MineView() }
             }
             Tab(value: .search, role: .search) {
-                LibrarySearchTab(homeCatalog: catalog)
+                LibrarySearchTab(homeCatalog: catalog, detailChanged: { setDetail($0, in: .search) })
                     .environment(\.horizontalSizeClass, contentSizeClass)
             }
         }
         .tabViewStyle(.tabBarOnly)
-        .tabBarMinimizeBehavior(.onScrollDown)
+        .tabBarMinimizeBehavior(tabsAtDetail.contains(tab) ? .never : .onScrollDown)
         .environment(\.horizontalSizeClass, .compact)
         .tint(rose)
         .environmentObject(previews)
         .onChange(of: tab) { previews.stopAll.send() }
     }
 
-    private func tabPage<Content: View>(@ViewBuilder _ content: @escaping (@escaping (Film) -> Void) -> Content) -> some View {
-        LibraryPage { push in content { push(.detail($0)) } }.environment(\.horizontalSizeClass, contentSizeClass)
+    private func setDetail(_ active: Bool, in tab: LibraryTab) {
+        if active { tabsAtDetail.insert(tab) }
+        else { tabsAtDetail.remove(tab) }
+    }
+
+    private func tabPage<Content: View>(_ tab: LibraryTab, @ViewBuilder content: @escaping (@escaping (Film) -> Void) -> Content) -> some View {
+        LibraryPage(detailChanged: { setDetail($0, in: tab) }) { push in content { push(.detail($0)) } }
+            .environment(\.horizontalSizeClass, contentSizeClass)
     }
 }
 
@@ -103,9 +110,17 @@ enum LibraryRoute: Hashable {
     case detail(Film)
     case collection(CatalogLink)
     case directory(CatalogLink, CatalogPage)
+
+    var isDetail: Bool {
+        switch self {
+        case .detail, .comicAlbum, .comic(_, nil): true
+        default: false
+        }
+    }
 }
 
 struct LibraryPage<Content: View>: View {
+    let detailChanged: (Bool) -> Void
     let content: (@escaping (LibraryRoute) -> Void) -> Content
     @EnvironmentObject private var library: FilmLibrary
     @EnvironmentObject private var previews: CardPreviewSelection
@@ -145,6 +160,7 @@ struct LibraryPage<Content: View>: View {
                 }
         }
         .onChange(of: path) { previews.stopAll.send() }
+        .onChange(of: path.last?.isDetail == true, initial: true) { _, active in detailChanged(active) }
     }
 }
 
@@ -433,29 +449,36 @@ private struct ActorCard: View {
 
 private struct FavoritesView: View {
     @EnvironmentObject private var library: FilmLibrary
+    @State private var site: Site?
     let openDetail: (Film) -> Void
 
     var body: some View {
-        Group {
-            if library.favorites.isEmpty && library.comicFavorites.isEmpty {
-                ContentUnavailableView("还没有收藏", systemImage: "heart",
-                                       description: Text("在影片播放页点爱心，或在漫画目录点收藏。"))
+        let films = library.favorites.filter { site == nil || $0.site == site }
+        let books = site == nil || site == .jmcomic ? library.comicFavorites : []
+        VStack(spacing: 0) {
+            SiteScopePicker(title: "收藏范围", selection: $site)
+            if films.isEmpty && books.isEmpty {
+                ContentUnavailableView(site.map { "\($0.title) 暂无收藏" } ?? "还没有收藏", systemImage: "heart")
+                    .frame(maxHeight: .infinity)
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
-                        if !library.comicFavorites.isEmpty {
-                            Text("漫画").font(.headline)
-                            ForEach(library.comicFavorites) { book in
-                                NavigationLink(value: LibraryRoute.comicAlbum(book)) {
-                                    Label(book.name, systemImage: "book")
-                                }.buttonStyle(.plain)
+                        if !books.isEmpty {
+                            if !films.isEmpty { Text("漫画").font(.headline) }
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 147, maximum: 330), spacing: 14,
+                                                        alignment: .topLeading)], alignment: .leading, spacing: 20) {
+                                ForEach(books) { book in
+                                    NavigationLink(value: LibraryRoute.comicAlbum(book)) {
+                                        ComicCard(book: book)
+                                    }.buttonStyle(.plain)
+                                }
                             }
                         }
-                        if !library.favorites.isEmpty {
-                            if !library.comicFavorites.isEmpty { Text("影片").font(.headline) }
-                            FilmGrid(films: library.favorites, openDetail: openDetail)
+                        if !films.isEmpty {
+                            if !books.isEmpty { Text("影片").font(.headline) }
+                            FilmGrid(films: films, openDetail: openDetail)
                         }
-                    }.padding(18).frame(maxWidth: 1040)
+                    }.padding(18).frame(maxWidth: 1040).frame(maxWidth: .infinity)
                 }
             }
         }

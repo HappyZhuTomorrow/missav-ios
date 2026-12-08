@@ -1,18 +1,40 @@
 import SwiftUI
 
 struct ComicCover: View {
-    let url: URL?
+    let book: ComicLink
 
     var body: some View {
         Color.secondary.opacity(0.15).aspectRatio(3.0 / 4, contentMode: .fit)
-            .overlay {
-                AsyncImage(url: url) { phase in
-                    if let image = phase.image { image.resizable().scaledToFill() }
-                    else { Image(systemName: "book.closed").foregroundStyle(.secondary) }
-                }
-            }
+            .overlay { PosterImage(urls: book.posterURLs[...]) }
             .clipShape(.rect(cornerRadius: 8))
             .accessibilityHidden(true)
+    }
+}
+
+private struct PosterImage: View {
+    let urls: ArraySlice<URL>
+
+    var body: some View {
+        if let url = urls.first {
+            AsyncImage(url: url) { phase in
+                switch phase {
+                case .success(let image): image.resizable().scaledToFill()
+                case .failure: PosterImage(urls: urls.dropFirst())
+                default: Color.clear
+                }
+            }
+        } else { Image(systemName: "book.closed").foregroundStyle(.secondary) }
+    }
+}
+
+struct ComicCard: View {
+    let book: ComicLink
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ComicCover(book: book)
+            Text(book.name).font(.subheadline).lineLimit(3)
+        }
     }
 }
 
@@ -25,7 +47,7 @@ struct ComicAlbumDetail: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                ComicCover(url: book.cover)
+                ComicCover(book: book)
                     .frame(maxWidth: 225).padding(.vertical, 12)
                     .frame(maxWidth: .infinity).background(.black)
                 VStack(alignment: .leading, spacing: 14) {

@@ -3,6 +3,7 @@ import WebKit
 
 struct LibrarySearchTab: View {
     let homeCatalog: Catalog?
+    let detailChanged: (Bool) -> Void
     @EnvironmentObject private var library: FilmLibrary
     @AppStorage("library.searchScope") private var scope = "all"
     @State private var query = ""
@@ -24,7 +25,7 @@ struct LibrarySearchTab: View {
     }
 
     var body: some View {
-        LibraryPage { push in
+        LibraryPage(detailChanged: detailChanged) { push in
             VStack(spacing: 0) {
                 SiteScopePicker(title: "搜索范围", selection: Binding(get: { selected }, set: { scope = $0?.rawValue ?? "all" }))
                 Group {
@@ -254,10 +255,7 @@ private struct ComicSearchPreview: View {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 118, maximum: 200), alignment: .top)]) {
                         ForEach(Array((session.document?.books ?? []).prefix(4))) { book in
                             Button { open(.comicAlbum(book)) } label: {
-                                VStack(alignment: .leading) {
-                                    ComicCover(url: book.cover)
-                                    Text(book.name).font(.subheadline).lineLimit(2)
-                                }
+                                ComicCard(book: book)
                             }.buttonStyle(.plain)
                         }
                     }

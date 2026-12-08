@@ -24,7 +24,7 @@ private enum HistoryItem: Identifiable {
     var route: LibraryRoute {
         switch self {
         case .film(let entry): .detail(entry.film)
-        case .book(let mark): .comic(mark.chapter.readerURL, mark)
+        case .book(let mark): .comicAlbum(mark.book)
         }
     }
 }

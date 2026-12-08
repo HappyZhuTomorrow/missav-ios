@@ -71,6 +71,9 @@ class FixtureHandler(SimpleHTTPRequestHandler):
         url = urlsplit(self.path)
         params = parse_qs(url.query)
         folder = Path(self.directory, "hanime")
+        if url.path in ("/media/albums/82_3x4.jpg", "/media/albums/41_3x4.jpg"):
+            self.path = "/poster.svg"
+            return super().do_GET()
         if url.path.startswith("/jm/"):
             return self.send_comic(url.path, params)
         if url.path == "/hanime/search":
@@ -141,7 +144,9 @@ class FixtureHandler(SimpleHTTPRequestHandler):
         if path == "/jm/album/82":
             return self.send_html("""<h1 id="book-name">城市漫步</h1>
                 <div class="thumb-overlay"><img src="/poster.svg?ad"></div>
-                <meta property="og:image" content="/poster.svg?album-fallback">
+                <img id="album_photo_cover" src="/media/photos/97/00001.webp">
+                <meta property="og:image" content="/media/photos/97/00001.webp">
+                <a href="/jm/album/41"><img alt="山顶" src="/media/albums/41_3x4.jpg?only=41"></a>
                 <div id="intro-block"><span data-type="author"><a>林舟</a><a>晴川</a></span>
                 <span data-type="tags"><a>旅行</a><a>日常</a></span><h2>敘述：沿河散步的故事。</h2></div>
                 <div class="episode">

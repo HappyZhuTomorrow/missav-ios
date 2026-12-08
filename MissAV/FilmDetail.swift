@@ -87,7 +87,7 @@ struct FilmDetail: View {
                 }.accessibilityLabel("影片选项")
             }
         }
-        .toolbar(.hidden, for: .tabBar)
+        .toolbar(.visible, for: .tabBar)
         .onAppear { page.activate() }
         .onDisappear { page.deactivate() }
         .onChange(of: page.metadata?.title) { _, _ in library.updateMetadata(from: [film]) }

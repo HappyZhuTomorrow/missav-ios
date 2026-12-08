@@ -91,23 +91,6 @@ struct ComicBrowser: View {
             }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: session.document?.kind)
-        .overlay(alignment: .top) {
-            if reading && session.readerControlsVisible {
-                HStack {
-                    Button("返回", systemImage: "chevron.backward") { dismiss() }.labelStyle(.iconOnly)
-                        .frame(minWidth: 44, minHeight: 44)
-                    Text(navigationTitle).font(.headline).lineLimit(1).frame(maxWidth: .infinity)
-                    if !openedFromAlbum, let book = session.book {
-                        NavigationLink(value: LibraryRoute.comicAlbum(book)) {
-                            Label("作品详情", systemImage: "book.closed").labelStyle(.iconOnly)
-                        }.frame(minWidth: 44, minHeight: 44)
-                    }
-                    Button("刷新", systemImage: "arrow.clockwise", action: session.retry).labelStyle(.iconOnly)
-                        .frame(minWidth: 44, minHeight: 44)
-                }.padding(.horizontal).background(.regularMaterial)
-                 .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
-            }
-        }
         .overlay(alignment: .bottom) {
             if session.readerControlsVisible, let doc = session.document, doc.kind == .reader, let count = doc.count, count > 0 {
                 readerBar(doc, count: count)
@@ -125,8 +108,8 @@ struct ComicBrowser: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: session.readerControlsVisible)
         .navigationTitle(navigationTitle)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(reading ? .hidden : .visible, for: .navigationBar)
-        .statusBarHidden(reading)
+        .toolbar(reading && !session.readerControlsVisible ? .hidden : .visible, for: .navigationBar)
+        .statusBarHidden(reading && !session.readerControlsVisible)
         .toolbar {
             if let homeSite {
                 ToolbarItem(placement: .principal) { SitePicker(site: homeSite) }
@@ -135,30 +118,15 @@ struct ComicBrowser: View {
                 Button("刷新", systemImage: "arrow.clockwise", action: session.retry)
             }
         }
-        .toolbar(reading || session.document?.kind == .album ? .hidden : .automatic, for: .tabBar)
+        .toolbar(reading ? .hidden : (session.document?.kind == .album ? .visible : .automatic), for: .tabBar)
         .onAppear { session.activate(library) }
         .onDisappear { if !session.showingVerification { session.deactivate() } }
         .onChange(of: session.document?.url) { _, _ in scrubPage = nil; choosingChapter = false }
         .sheet(isPresented: $choosingChapter) {
-            NavigationStack {
-                ScrollViewReader { scroll in
-                    List(session.chapters) { chapter in
-                        let current = currentChapter?.id == chapter.id
-                        Button {
-                            choosingChapter = false
-                            if !current { session.visit(chapter.readerURL) }
-                        } label: {
-                            HStack {
-                                Text(chapter.name).foregroundStyle(.primary)
-                                Spacer()
-                                if current { Image(systemName: "checkmark").accessibilityLabel("当前章节") }
-                            }.contentShape(Rectangle())
-                        }.id(chapter.id)
-                    }.onAppear { if let id = currentChapter?.id { scroll.scrollTo(id, anchor: .center) } }
-                }
-                .navigationTitle("选章").navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { choosingChapter = false } } }
-            }.presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
+            ChapterSheet(chapters: session.chapters, currentID: currentChapter?.id) { chapter in
+                choosingChapter = false
+                if chapter.id != currentChapter?.id { session.visit(chapter.readerURL) }
+            }
         }
         .sheet(isPresented: $session.showingVerification) {
             NavigationStack {
@@ -204,7 +172,9 @@ struct ComicBrowser: View {
                     Text("禁漫天堂首页作品").font(.title2.bold()).accessibilityAddTraits(.isHeader)
                 }
                 if let random = doc.random, Site.jmcomic.allows(random) {
-                    NavigationLink(value: LibraryRoute.comic(random, nil)) {
+                    let id = ComicLink(url: random, name: "").number(in: "album")
+                    let listed = doc.books?.first { $0.id == id }
+                    NavigationLink(value: listed.map(LibraryRoute.comicAlbum) ?? .comic(random, nil)) {
                         Label("随便看", systemImage: "shuffle")
                     }.buttonStyle(.bordered)
                 }
@@ -214,10 +184,7 @@ struct ComicBrowser: View {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 118, maximum: 200), spacing: 12, alignment: .top)], spacing: 18) {
                     ForEach(doc.books ?? []) { book in
                         NavigationLink(value: LibraryRoute.comicAlbum(book)) {
-                            VStack(alignment: .leading, spacing: 6) {
-                                ComicCover(url: book.cover)
-                                Text(book.name).font(.subheadline).lineLimit(3)
-                            }
+                            ComicCard(book: book)
                         }.buttonStyle(.plain).id(book.url)
                     }
                 }.scrollTargetLayout()
@@ -244,6 +211,9 @@ struct ComicBrowser: View {
                 Text("第 \(Int(scrubPage ?? Double(current))) / \(count) 页").monospacedDigit()
                 Spacer()
                 if let index, session.chapters.indices.contains(index + 1) {
+                    if !openedFromAlbum, let book = session.book {
+                        NavigationLink("目录", value: LibraryRoute.comicAlbum(book))
+                    }
                     Button("下一话", action: session.advanceChapter)
                 } else if openedFromAlbum {
                     Button("目录") { dismiss() }

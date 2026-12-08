@@ -39,6 +39,11 @@ jobs:
           puts "IPA_VERSION=#{major}.#{minor}.#{patch}"
           puts "IPA_BUILD=#{Integer(settings.fetch("CURRENT_PROJECT_VERSION")) + patch - floor}"
           RUBY
+      - name: Check comic poster selection on the build host
+        run: |
+          MACOSX_DEPLOYMENT_TARGET=14.0 xcrun swiftc MissAV/Site.swift MissAV/ComicLink.swift \
+            Tests/ComicPosterTests.swift -o "$RUNNER_TEMP/comic-poster-tests"
+          "$RUNNER_TEMP/comic-poster-tests"
       - name: Generate Xcode project
         run: |
           set -eu

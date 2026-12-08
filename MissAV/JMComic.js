@@ -44,10 +44,6 @@
       }
       return null;
     }
-    function imageURL(raw) {
-      const url = raw && URL.parse(raw, location.href);
-      return url && /^https?:$/.test(url.protocol) ? url.href : null;
-    }
     const albumID = location.pathname.match(/\/album\/(\d+)(?:\/|$)/)?.[1];
     const commentPages = new Map();
     let commentPage = 0, commentState = "idle", moreComments = true;
@@ -87,20 +83,28 @@
       } catch { commentState = "error"; }
       schedule();
     }
+    function albumPoster() {
+      const sources = [document.querySelector('meta[property="og:image"]')?.content];
+      for (const img of document.images) sources.push(img.dataset.original, img.dataset.src, img.currentSrc, img.getAttribute("src"));
+      let albumDirectory;
+      for (const raw of sources) {
+        const url = raw && URL.parse(raw, location.href);
+        if (!url || !/^https?:$/.test(url.protocol)) continue;
+        const match = url.pathname.match(/\/media\/albums\/(\d+)(_3x4)?\.(?:jpe?g|webp|png)$/i);
+        if (!match) continue;
+        if (match[1] === albumID && match[2]) return url.href;
+        if (!albumDirectory || match[1] === albumID) albumDirectory = new URL(".", url);
+      }
+      return albumDirectory ? new URL(albumID + "_3x4.jpg", albumDirectory).href : null;
+    }
     function albumDetails() {
       const values = selector => [...new Set([...document.querySelectorAll(selector)].map(text).filter(Boolean))];
-      const cover = document.querySelector('img#album_photo_cover, #album_photo_cover img') ||
-        [...document.querySelectorAll('.thumb-overlay img, img[itemprop="image"]')].find(img =>
-          [img.dataset.original, img.dataset.src, img.getAttribute("src")].some(src =>
-            src && new RegExp("/albums/" + albumID + "(?:[_.-]|$)").test(src))) ||
-        document.querySelector('[itemtype$="/Book"] img[itemprop="image"], .read-block img[itemprop="image"]');
       const desc = document.querySelector('.intro-collapse-content, #intro-block [itemprop="description"], [itemprop="description"]') ||
         [...document.querySelectorAll("h2, #intro-block .p-t-5")].find(el => /^(?:敘述|叙述|簡介|简介)\s*[:：]/.test(text(el)));
       const comments = new Map(commentsIn(document).map(row => [row.id, row]));
       for (const [id, row] of commentPages) comments.set(id, row);
       return {
-        cover: imageURL(cover?.dataset.original || cover?.dataset.src || cover?.getAttribute("src")) ||
-          imageURL(document.querySelector('meta[property="og:image"]')?.content),
+        cover: albumPoster(),
         authors: values('[data-type="author"] a'), tags: values('[data-type="tags"] a'),
         synopsis: text(desc).replace(/^(?:敘述|叙述|簡介|简介)\s*[:：]\s*/, ""),
         comments: [...comments.values()], commentState, moreComments
@@ -132,6 +136,7 @@
           continue;
         }
         const link = { url: u.href, name: name || parts[1], cover };
+        if (section === "album") link.listedCover = true;
         if (section === "photo") {
           const order = a.closest("[data-index]")?.dataset.index;
           if (order && /^\d+(?:\.\d+)?$/.test(order)) link.index = Number(order);
