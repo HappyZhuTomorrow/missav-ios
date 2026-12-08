@@ -27,6 +27,9 @@
     const ageDialogs = 'dialog[open], [role="dialog"], .modal.show, .modal.in, #chk_cover, #ageModal, .fixed.inset-0';
     const enterLabel = /^(?:確定|确定|確認|确认)[進进]入[!！]?$/;
     let followUp = null;
+    const cloudflareCheck = () =>
+      [...document.querySelectorAll("#challenge-stage, #challenge-running, #challenge-form")].some(visible) ||
+      /^(just a moment|请稍候|請稍候)/i.test(document.title);
     function ageConfirmation() {
       const choices = 'button, a, input[type="submit"], input[type="button"], [role="button"], .btn, #chk_btn';
       for (const el of document.querySelectorAll(choices)) {
@@ -34,7 +37,8 @@
         if (!label || label.length > 45) continue;
         if (/^(?:我(?:保[證证]|確認|确认)?我?)?(?:已(?:年)?[滿满]|已達|已达|年[滿满])18[歲岁]/.test(label) && visible(el)) return el;
         const dialog = el.closest(ageDialogs);
-        if (dialog && enterLabel.test(label) && /(?:18\s*[歲岁]|成年)/.test(text(dialog)) && visible(el)) return el;
+        if (dialog && enterLabel.test(label) && visible(el) &&
+            (/(?:18\s*[歲岁]|成年)/.test(text(dialog)) || (followUp && performance.now() <= followUp.deadline))) return el;
       }
       return null;
     }
@@ -83,7 +87,8 @@
     }
     function albumDetails() {
       const values = selector => [...new Set([...document.querySelectorAll(selector)].map(text).filter(Boolean))];
-      const cover = document.querySelector('img#album_photo_cover, #album_photo_cover img, .thumb-overlay img[itemprop="image"], .thumb-overlay > img');
+      const cover = document.querySelector('img#album_photo_cover, #album_photo_cover img') ||
+        document.querySelector('[itemtype$="/Book"] img[itemprop="image"], .read-block img[itemprop="image"]');
       const desc = document.querySelector('.intro-collapse-content, #intro-block [itemprop="description"], [itemprop="description"]') ||
         [...document.querySelectorAll("h2, #intro-block .p-t-5")].find(el => /^(?:敘述|叙述|簡介|简介)\s*[:：]/.test(text(el)));
       const comments = new Map(commentsIn(document).map(row => [row.id, row]));
@@ -110,10 +115,49 @@
         const src = img?.dataset.original || img?.dataset.src || img?.getAttribute("src");
         const imageURL = src && URL.parse(src, location.href);
         const cover = imageURL && /^https?:$/.test(imageURL.protocol) ? imageURL.href : null;
-        result.set(parts[1], { url: u.href, name: name || parts[1], cover });
+        const link = { url: u.href, name: name || parts[1], cover };
+        if (section === "photo") {
+          const order = a.closest("[data-index]")?.dataset.index;
+          if (order && /^\d+(?:\.\d+)?$/.test(order)) link.index = Number(order);
+        }
+        result.set(parts[1], link);
       }
       return [...result.values()];
     };
+    function chapterNumber(name) {
+      const match = name.normalize("NFKC").match(/^(?:第\s*([\d.零〇一二两兩三四五六七八九十百千]+)\s*[話话章回集卷]|(?:ch(?:apter)?\.?\s*)?(\d+(?:\.\d+)?)(?=\s|[.、:：-]|$))/i);
+      if (!match) return null;
+      const value = (match[1] || match[2]).replace(/[〇]/g, "零").replace(/[两兩]/g, "二");
+      if (Number.isFinite(Number(value))) return Number(value);
+      const digits = "零一二三四五六七八九";
+      if (![...value].some(c => "十百千".includes(c))) {
+        const numbers = [...value].map(c => digits.indexOf(c));
+        return numbers.every(n => n >= 0) ? Number(numbers.join("")) : null;
+      }
+      let total = 0, digit = 0;
+      for (const c of value) {
+        const unit = { 十: 10, 百: 100, 千: 1000 }[c];
+        if (unit) { total += (digit || 1) * unit; digit = 0; }
+        else if (digits.includes(c)) digit = digits.indexOf(c);
+        else return null;
+      }
+      return total + digit;
+    }
+    function chapterList() {
+      const chapters = links(".episode a[href]", "photo");
+      const titled = chapters.map(ch => {
+        const id = new URL(ch.url).pathname.match(/\/photo\/(\d+)/)?.[1];
+        return ch.name === id ? null : chapterNumber(ch.name);
+      });
+      const order = titled.every(n => n !== null) ? titled :
+        chapters.every(ch => ch.index !== undefined) ? chapters.map(ch => ch.index) : titled;
+      if (order.every(n => n !== null)) {
+        return chapters.map((chapter, i) => ({ chapter, n: order[i] }))
+          .sort((a, b) => a.n - b.n).map(item => item.chapter);
+      }
+      const known = order.filter(n => n !== null);
+      return known.length > 1 && known[0] > known.at(-1) ? chapters.reverse() : chapters;
+    }
     let elements = [], dirty = true, timer = 0, previous, tracking = false, target = null;
     let parts = new Set();
     const mediaSelector = 'img[data-page], img[id^="album_photo"], img[data-original], canvas';
@@ -156,7 +200,7 @@
     function position(list) {
       // The first visible page is the anchor; keep an offset within tall pages.
       const root = document.scrollingElement;
-      if (root.scrollTop > 0 && root.scrollTop + root.clientHeight >= root.scrollHeight - 1) {
+      if (root.scrollTop + root.clientHeight >= root.scrollHeight - 1) {
         const last = list.at(-1).getBoundingClientRect();
         if (last.height > 24) return { page: list.length, fraction: Math.min(0.999, Math.max(0, -last.top / last.height)) };
       }
@@ -179,10 +223,19 @@
           document.querySelector('#challenge-stage, #challenge-running, #challenge-form, ' + ageDialogs)) {
         root.removeAttribute("data-jm-surface");
       }
-      if ((dirty || root.dataset.jmSurface !== "reader") && (ageConfirmation() ||
-          [...document.querySelectorAll(ageDialogs)].some(d => visible(d) && /(?:已[滿满]|未[滿满]|年[滿满]|年龄验证|年齡驗證)\s*(?:18|$)/.test(text(d))))) {
+      if ((dirty || root.dataset.jmSurface !== "reader") && cloudflareCheck()) {
+        followUp = null;
+        root.dataset.jmSurface = "verification";
+        return { kind: "verification", url };
+      }
+      if ((dirty || root.dataset.jmSurface !== "reader") && ageConfirmation()) {
         root.removeAttribute("data-jm-surface");
         return { kind: "age", url };
+      }
+      if ((dirty || root.dataset.jmSurface !== "reader") &&
+          [...document.querySelectorAll(ageDialogs)].some(d => visible(d) && /(?:已[滿满]|未[滿满]|年[滿满]|年龄验证|年齡驗證)\s*(?:18|$)/.test(text(d)))) {
+        root.removeAttribute("data-jm-surface");
+        return { kind: "pending", url };
       }
       if (window.missavSiteAccess?.("jmcomic") === "gate") {
         root.dataset.jmSurface = "verification";
@@ -208,7 +261,7 @@
       root.removeAttribute("data-jm-surface");
       if (/\/album\/\d+(?:\/|$)/.test(location.pathname)) {
         const title = text(document.querySelector("#book-name"));
-        let chapters = links(".episode a[href]", "photo");
+        let chapters = chapterList();
         if (!chapters.length) chapters = links(".read-block a[href]", "photo").slice(0, 1)
           .map(chapter => ({ ...chapter, name: title || chapter.name }));
         if (title && chapters.length) return { kind: "album", url, title, chapters, details: albumDetails() };
@@ -233,9 +286,10 @@
     window.jmReader = {
       refresh() { previous = undefined; dirty = true; schedule(); },
       confirmAge() {
+        if (cloudflareCheck()) return false;
         const control = ageConfirmation();
         if (!control) return false;
-        followUp = { control, deadline: performance.now() + 4500 };
+        followUp = { label: (control.value || text(control)).trim(), deadline: performance.now() + 4500 };
         control.click();
         schedule();
         return true;
@@ -256,10 +310,10 @@
     new MutationObserver(() => {
       dirty = true;
       if (followUp) {
-        if (performance.now() > followUp.deadline) followUp = null;
+        if (cloudflareCheck() || performance.now() > followUp.deadline) followUp = null;
         else {
           const next = ageConfirmation();
-          if (next && next !== followUp.control && enterLabel.test((next.value || text(next)).trim())) {
+          if (next && !enterLabel.test(followUp.label) && enterLabel.test((next.value || text(next)).trim())) {
             followUp = null;
             next.click();
           }

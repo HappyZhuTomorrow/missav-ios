@@ -70,9 +70,14 @@ final class ComicSession: WebSession, ObservableObject, WKScriptMessageHandler, 
     @Published private(set) var failure: String?
     @Published var showingVerification = false
     @Published var readerControlsVisible = false
-    @Published private(set) var confirmingAge = false
     @Published private(set) var ageMessage: String?
+    @Published private(set) var atLatestChapter = false
+    private var confirmingAge = false
     private var ageRequest: Task<Void, Never>?
+    private var noticeTask: Task<Void, Never>?
+    private var endPanArmed = false
+    private var resumeChapter: ComicLink?
+    private var startAtFirstPageID: String?
     private var offeredVerification = false
     private(set) var book: ComicLink?
     private(set) var chapters: [ComicLink] = []
@@ -82,12 +87,15 @@ final class ComicSession: WebSession, ObservableObject, WKScriptMessageHandler, 
     private var requestedURL: URL
     private weak var library: FilmLibrary?
 
-    init(url: URL, book: ComicLink?, chapters: [ComicLink]) {
+    init(url: URL, book: ComicLink?, chapters: [ComicLink], resumeChapter: ComicLink? = nil) {
         requestedURL = url
         self.book = book
         self.chapters = chapters
+        self.resumeChapter = resumeChapter
         super.init(entry: url)
         webView.uiDelegate = self
+        webView.scrollView.alwaysBounceVertical = true
+        webView.scrollView.panGestureRecognizer.addTarget(self, action: #selector(handleReaderPan(_:)))
         if let file = Bundle.main.url(forResource: "JMComic", withExtension: "js"),
            let js = try? String(contentsOf: file, encoding: .utf8) {
             webView.configuration.userContentController.addUserScript(WKUserScript(
@@ -109,6 +117,8 @@ final class ComicSession: WebSession, ObservableObject, WKScriptMessageHandler, 
 
     func deactivate() {
         attached = false
+        clearReaderNotice()
+        endAgeRequest()
         cancelTimeout()
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "jmComic", contentWorld: .defaultClient)
     }
@@ -124,7 +134,7 @@ final class ComicSession: WebSession, ObservableObject, WKScriptMessageHandler, 
         else { visit(requestedURL) }
     }
 
-    func confirmAge() {
+    private func confirmAge() {
         guard document?.kind == .age, !confirmingAge else { return }
         confirmingAge = true
         ageMessage = nil
@@ -133,7 +143,7 @@ final class ComicSession: WebSession, ObservableObject, WKScriptMessageHandler, 
             if submitted == true { try? await Task.sleep(for: .seconds(5)) }
             guard !Task.isCancelled, document?.kind == .age else { return }
             confirmingAge = false
-            ageMessage = "站点尚未完成年龄确认，请重试。"
+            ageMessage = "站点尚未完成入站确认，请重新载入。"
         }
     }
 
@@ -151,6 +161,57 @@ final class ComicSession: WebSession, ObservableObject, WKScriptMessageHandler, 
         if ageMessage != nil { ageMessage = nil }
     }
 
+    var currentChapterIndex: Int? {
+        guard let doc = document, doc.kind == .reader,
+              let id = ComicLink(url: doc.url, name: "").number(in: "photo") else { return nil }
+        return chapters.firstIndex { $0.id == id }
+    }
+
+    func advanceChapter() {
+        guard attached, hasCommittedDocument, let index = currentChapterIndex else { return }
+        if chapters.indices.contains(index + 1) {
+            let next = chapters[index + 1]
+            startAtFirstPageID = next.id
+            visit(next.readerURL)
+        } else {
+            noticeTask?.cancel()
+            atLatestChapter = true
+            UIAccessibility.post(notification: .announcement, argument: "已是最新章节")
+            noticeTask = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(1.6)) } catch { return }
+                self?.atLatestChapter = false
+            }
+        }
+    }
+
+    private func clearReaderNotice() {
+        endPanArmed = false
+        noticeTask?.cancel()
+        atLatestChapter = false
+    }
+
+    @objc private func handleReaderPan(_ pan: UIPanGestureRecognizer) {
+        let scroll = webView.scrollView
+        let delta = pan.translation(in: scroll)
+        switch pan.state {
+        case .began:
+            let bottom = scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height
+            let position = document?.position
+            endPanArmed = attached && hasCommittedDocument && document?.kind == .reader &&
+                position != nil && position?.page == document?.count &&
+                pan.numberOfTouches == 1 && !scroll.isZooming && !scroll.isZoomBouncing &&
+                scroll.contentOffset.y >= bottom - 2 && delta.y <= 0
+        case .changed:
+            if pan.numberOfTouches != 1 || scroll.isZooming || delta.y > 0 { endPanArmed = false }
+        case .ended:
+            let advance = endPanArmed && delta.y < -55 && -delta.y > abs(delta.x) * 1.3
+            endPanArmed = false
+            if advance { advanceChapter() }
+        default:
+            endPanArmed = false
+        }
+    }
+
     func loadComments() {
         guard document?.kind == .album else { return }
         Task { _ = try? await evaluate("void window.jmReader?.loadComments()") }
@@ -159,6 +220,7 @@ final class ComicSession: WebSession, ObservableObject, WKScriptMessageHandler, 
     override func began() {
         cancelTimeout()
         endAgeRequest()
+        clearReaderNotice()
         failure = nil
         readerControlsVisible = false
         document = nil
@@ -225,8 +287,16 @@ final class ComicSession: WebSession, ObservableObject, WKScriptMessageHandler, 
         case .album:
             let link = ComicLink(url: incoming.url, name: incoming.title ?? "漫画")
             guard link.number(in: "album") != nil else { return }
-            book = ComicLink(url: link.url, name: link.name, cover: incoming.details?.cover ?? (book?.id == link.id ? book?.cover : nil))
+            let listingCover = book?.id == link.id ? book?.cover : nil
+            book = ComicLink(url: link.url, name: link.name, cover: listingCover ?? incoming.details?.cover)
             chapters = (incoming.chapters ?? []).filter { $0.number(in: "photo") != nil }
+            if let resumeChapter {
+                self.resumeChapter = nil
+                if let chapter = chapters.first(where: { $0.id == resumeChapter.id }) {
+                    visit(chapter.readerURL)
+                    return
+                }
+            }
         case .reader:
             let link = ComicLink(url: incoming.url, name: "")
             if let id = link.number(in: "photo"), let book,
@@ -234,7 +304,8 @@ final class ComicSession: WebSession, ObservableObject, WKScriptMessageHandler, 
                 if !startedReading {
                     startedReading = true
                     let saved = library.comicResume(book)
-                    let target = saved?.chapter.id == chapter.id ? saved?.position : nil
+                    let target = saved?.chapter.id == chapter.id && startAtFirstPageID != chapter.id ? saved?.position : nil
+                    startAtFirstPageID = nil
                     let js = "window.jmReader?.start(\(target?.page ?? 1), \(target?.fraction ?? 0))"
                     Task { _ = try? await evaluate(js) }
                 } else if incoming.tracking == true, let position = incoming.position,
@@ -246,5 +317,6 @@ final class ComicSession: WebSession, ObservableObject, WKScriptMessageHandler, 
         case .pending, .empty, .age, .verification, .readerTap: break
         }
         document = incoming
+        if incoming.kind == .age && ageMessage == nil { confirmAge() }
     }
 }

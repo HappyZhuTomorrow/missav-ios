@@ -1,0 +1,131 @@
+import SwiftUI
+
+struct ComicCover: View {
+    let url: URL?
+
+    var body: some View {
+        Color.secondary.opacity(0.15).aspectRatio(3.0 / 4, contentMode: .fit)
+            .overlay {
+                AsyncImage(url: url) { phase in
+                    if let image = phase.image { image.resizable().scaledToFill() }
+                    else { Image(systemName: "book.closed").foregroundStyle(.secondary) }
+                }
+            }
+            .clipShape(.rect(cornerRadius: 8))
+            .accessibilityHidden(true)
+    }
+}
+
+struct ComicAlbumDetail: View {
+    let book: ComicLink
+    @ObservedObject var session: ComicSession
+    @EnvironmentObject private var library: FilmLibrary
+    @State private var showingComments = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                ComicCover(url: book.cover)
+                    .frame(maxWidth: 225).padding(.vertical, 12)
+                    .frame(maxWidth: .infinity).background(.black)
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(book.name).font(.title2.bold()).textSelection(.enabled)
+                    Text("JM\(book.id)").font(.subheadline.monospaced().bold())
+                        .foregroundStyle(rose).textSelection(.enabled)
+                    actions
+                    Divider()
+                    if let details = session.document?.details {
+                        metadataRow("作者", names: details.authors)
+                        metadataRow("标签", names: details.tags)
+                        Divider()
+                        Text("简介").font(.headline)
+                        Text(details.synopsis.isEmpty ? "暂无简介" : details.synopsis)
+                            .font(.body).textSelection(.enabled)
+                    }
+                    Picker("作品内容", selection: $showingComments) {
+                        Text("章节 · \(session.chapters.count)").tag(false)
+                        Text("评论").tag(true)
+                    }.pickerStyle(.segmented).padding(.top, 4)
+                    if showingComments, let details = session.document?.details {
+                        comments(details)
+                    } else {
+                        LazyVStack(spacing: 0) {
+                            ForEach(session.chapters) { chapter in
+                                NavigationLink(value: LibraryRoute.comicChapter(book, session.chapters, chapter)) {
+                                    HStack {
+                                        Text(chapter.name).foregroundStyle(.primary)
+                                        Spacer()
+                                        Image(systemName: "chevron.forward").font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    .frame(minHeight: 44).contentShape(Rectangle())
+                                }.buttonStyle(.plain)
+                                Divider()
+                            }
+                        }
+                    }
+                }.padding(16)
+            }.frame(maxWidth: 800).frame(maxWidth: .infinity)
+        }.background(ink)
+    }
+
+    private var actions: some View {
+        let saved = library.comicResume(book)
+        let resume = saved.flatMap { mark in session.chapters.first { $0.id == mark.chapter.id } }
+        let favorite = library.comicFavorites.contains { $0.id == book.id }
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                if let chapter = resume ?? session.chapters.first {
+                    NavigationLink(value: LibraryRoute.comicChapter(book, session.chapters, chapter)) {
+                        Label(resume == nil ? "开始阅读" : "继续阅读", systemImage: "book.fill")
+                            .frame(maxWidth: .infinity)
+                    }.buttonStyle(.glassProminent)
+                }
+                Button { library.toggleComic(book) } label: {
+                    Label(favorite ? "已收藏" : "收藏", systemImage: favorite ? "heart.fill" : "heart")
+                }.buttonStyle(.glass)
+            }.controlSize(.large)
+            if resume != nil, let saved {
+                Text(saved.label).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func metadataRow(_ title: String, names: [String]) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(title).foregroundStyle(.secondary).fixedSize()
+            if names.isEmpty { Text("未标注").foregroundStyle(.secondary) }
+            else {
+                DetailLinkLayout {
+                    ForEach(names, id: \.self) { name in
+                        let link = CatalogLink(name: name, url: Site.jmcomic.searchURL(for: name))
+                        NavigationLink(name, value: LibraryRoute.comicCategory(link))
+                            .buttonStyle(.bordered).buttonBorderShape(.capsule)
+                            .accessibilityHint("搜索\(title)“\(name)”的漫画")
+                    }
+                }
+            }
+        }.font(.subheadline)
+    }
+
+    @ViewBuilder private func comments(_ details: ComicDetails) -> some View {
+        LazyVStack(alignment: .leading, spacing: 10) {
+            ForEach(details.comments) { comment in
+                HStack {
+                    Text(comment.author.isEmpty ? "访客" : comment.author).font(.subheadline.bold())
+                    Spacer()
+                    Text(comment.date).font(.caption).foregroundStyle(.secondary)
+                }
+                Text(comment.body).textSelection(.enabled)
+                Divider()
+            }
+        }
+        switch details.commentState {
+        case "idle": ProgressView("正在读取评论").onAppear(perform: session.loadComments)
+        case "loading": ProgressView("正在读取评论")
+        case "error": Button("评论读取失败，点此重试", action: session.loadComments)
+        default:
+            if details.comments.isEmpty { Text("暂无评论").foregroundStyle(.secondary) }
+            else if details.moreComments { Button("查看更多评论", action: session.loadComments) }
+        }
+    }
+}

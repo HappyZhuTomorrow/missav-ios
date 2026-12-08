@@ -135,12 +135,14 @@ class FixtureHandler(SimpleHTTPRequestHandler):
                 <a href="/jm/album/82"><img alt="城市漫步" src="/poster.svg"></a>
                 <a href="/jm/album/41"><img alt="山顶" src="/poster.svg"></a></main>""")
         if path == "/jm/album/82":
-            return self.send_html("""<h1 id="book-name">城市漫步</h1><div class="thumb-overlay"><img src="/poster.svg"></div>
+            return self.send_html("""<h1 id="book-name">城市漫步</h1>
+                <div class="thumb-overlay"><img src="/poster.svg?ad"></div>
+                <meta property="og:image" content="/poster.svg?album-fallback">
                 <div id="intro-block"><span data-type="author"><a>林舟</a><a>晴川</a></span>
                 <span data-type="tags"><a>旅行</a><a>日常</a></span><h2>敘述：沿河散步的故事。</h2></div>
                 <div class="episode">
-                <a href="/jm/photo/97"><h3>第一话 河边</h3></a>
-                <a href="/jm/photo/53"><h3>第二话 广场</h3></a></div>""")
+                <a href="/jm/photo/53"><h3>第二话 广场</h3></a>
+                <a href="/jm/photo/97"><h3>第一话 河边</h3></a></div>""")
         if path == "/jm/album/41":
             return self.send_html("""<h1 id="book-name">山顶</h1>
                 <div class="read-block"><a href="/jm/photo/41">开始阅读</a></div>""")

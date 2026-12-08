@@ -138,7 +138,7 @@ struct FilmDetail: View {
 }
 
 /// Wrap chips to their intrinsic widths, keeping long names within the available line.
-private struct DetailLinkLayout: Layout {
+struct DetailLinkLayout: Layout {
     private func positions(width: CGFloat, views: Subviews) -> (points: [CGPoint], height: CGFloat) {
         var x: CGFloat = 0, y: CGFloat = 0, lineHeight: CGFloat = 0
         var points: [CGPoint] = []

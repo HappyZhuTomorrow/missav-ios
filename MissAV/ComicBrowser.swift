@@ -38,17 +38,16 @@ struct ComicBrowser: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dismiss) private var dismiss
     @StateObject private var session: ComicSession
-    @State private var showingComments = false
+    @State private var choosingChapter = false
     @State private var scrubPage: Double?
-    @State private var declinedAge = false
     let title: String
     let homeSite: Binding<Site>?
     let openedFromAlbum: Bool
 
     init(_ url: URL, title: String, bookmark: ComicBookmark? = nil, book: ComicLink? = nil,
          chapters: [ComicLink] = [], homeSite: Binding<Site>? = nil) {
-        _session = StateObject(wrappedValue: ComicSession(url: url, book: book ?? bookmark?.book,
-                                                        chapters: bookmark.map { [$0.chapter] } ?? chapters))
+        _session = StateObject(wrappedValue: ComicSession(url: bookmark?.book.url ?? url, book: book ?? bookmark?.book,
+                                                        chapters: chapters, resumeChapter: bookmark?.chapter))
         self.title = title
         self.homeSite = homeSite
         openedFromAlbum = bookmark == nil && !chapters.isEmpty
@@ -72,19 +71,11 @@ struct ComicBrowser: View {
                 case .listing:
                     if let doc = session.document { listing(doc) }
                 case .album:
-                    if let book = session.book { album(book) }
+                    if let book = session.book { ComicAlbumDetail(book: book, session: session) }
                 case .age:
-                    ContentUnavailableView {
-                        Label(declinedAge ? "已离开漫画" : "年龄确认", systemImage: "person.crop.circle")
-                    } description: {
-                        Text(session.ageMessage ?? "禁漫天堂仅向年满 18 岁的访客开放。")
-                    } actions: {
-                        if !declinedAge {
-                            if session.confirmingAge { ProgressView("正在进入") }
-                            else { Button("我已满 18 岁，进入", action: session.confirmAge).buttonStyle(.borderedProminent) }
-                            Button("离开") { declinedAge = true; dismiss() }
-                        }
-                    }
+                    if let message = session.ageMessage {
+                        LoadError(message: message, retry: session.retry)
+                    } else { ProgressView("正在进入漫画") }
                 case .verification:
                     if !session.showingVerification {
                         ContentUnavailableView {
@@ -108,6 +99,11 @@ struct ComicBrowser: View {
                     Button("返回", systemImage: "chevron.backward") { dismiss() }.labelStyle(.iconOnly)
                         .frame(minWidth: 44, minHeight: 44)
                     Text(navigationTitle).font(.headline).lineLimit(1).frame(maxWidth: .infinity)
+                    if !openedFromAlbum, let book = session.book {
+                        NavigationLink(value: LibraryRoute.comicAlbum(book)) {
+                            Label("作品详情", systemImage: "book.closed").labelStyle(.iconOnly)
+                        }.frame(minWidth: 44, minHeight: 44)
+                    }
                     Button("刷新", systemImage: "arrow.clockwise", action: session.retry).labelStyle(.iconOnly)
                         .frame(minWidth: 44, minHeight: 44)
                 }.padding(.horizontal).background(.regularMaterial)
@@ -120,6 +116,14 @@ struct ComicBrowser: View {
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .overlay {
+            if reading && session.atLatestChapter {
+                Text("已是最新章节").font(.callout.weight(.medium))
+                    .padding(.horizontal, 18).padding(.vertical, 10).background(.regularMaterial, in: .capsule)
+                    .allowsHitTesting(false).transition(.opacity)
+            }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: session.atLatestChapter)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: session.readerControlsVisible)
         .navigationTitle(navigationTitle)
         .navigationBarTitleDisplayMode(.inline)
@@ -130,13 +134,34 @@ struct ComicBrowser: View {
                 ToolbarItem(placement: .principal) { SitePicker(site: homeSite) }
             }
             ToolbarItem(placement: .topBarTrailing) {
-                Button("刷新", systemImage: "arrow.clockwise") { declinedAge = false; session.retry() }
+                Button("刷新", systemImage: "arrow.clockwise", action: session.retry)
             }
         }
-        .toolbar(session.document?.kind == .reader ? .hidden : .automatic, for: .tabBar)
+        .toolbar(reading || session.document?.kind == .album ? .hidden : .automatic, for: .tabBar)
         .onAppear { session.activate(library) }
         .onDisappear { if !session.showingVerification { session.deactivate() } }
-        .onChange(of: session.document?.url) { _, _ in scrubPage = nil }
+        .onChange(of: session.document?.url) { _, _ in scrubPage = nil; choosingChapter = false }
+        .sheet(isPresented: $choosingChapter) {
+            NavigationStack {
+                ScrollViewReader { scroll in
+                    List(session.chapters) { chapter in
+                        let current = currentChapter?.id == chapter.id
+                        Button {
+                            choosingChapter = false
+                            if !current { session.visit(chapter.readerURL) }
+                        } label: {
+                            HStack {
+                                Text(chapter.name).foregroundStyle(.primary)
+                                Spacer()
+                                if current { Image(systemName: "checkmark").accessibilityLabel("当前章节") }
+                            }.contentShape(Rectangle())
+                        }.id(chapter.id)
+                    }.onAppear { if let id = currentChapter?.id { scroll.scrollTo(id, anchor: .center) } }
+                }
+                .navigationTitle("选章").navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { choosingChapter = false } } }
+            }.presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
+        }
         .sheet(isPresented: $session.showingVerification) {
             NavigationStack {
                 SiteView(webView: session.webView)
@@ -148,13 +173,16 @@ struct ComicBrowser: View {
         }
     }
 
+    private var currentChapter: ComicLink? {
+        session.currentChapterIndex.map { session.chapters[$0] }
+    }
+
     private var navigationTitle: String {
         if let doc = session.document {
             if doc.kind == .reader {
-                let id = ComicLink(url: doc.url, name: "").number(in: "photo")
-                return session.chapters.first { $0.id == id }?.name ?? session.book?.name ?? "阅读"
+                return currentChapter?.name ?? session.book?.name ?? "阅读"
             }
-            if doc.kind == .album { return session.book?.name ?? title }
+            if doc.kind == .album { return "漫画详情" }
             if doc.kind == .verification { return "站点验证" }
         }
         return title
@@ -179,13 +207,7 @@ struct ComicBrowser: View {
                     ForEach(doc.books ?? []) { book in
                         NavigationLink(value: LibraryRoute.comicAlbum(book)) {
                             VStack(alignment: .leading, spacing: 6) {
-                                Color.secondary.opacity(0.15).aspectRatio(3.0/4.0, contentMode: .fit)
-                                    .overlay {
-                                        AsyncImage(url: book.cover) { phase in
-                                            if let image = phase.image { image.resizable().scaledToFill() }
-                                            else { Image(systemName: "book.closed").foregroundStyle(.secondary) }
-                                        }
-                                    }.clipShape(.rect(cornerRadius: 8))
+                                ComicCover(url: book.cover)
                                 Text(book.name).font(.subheadline).lineLimit(3)
                             }
                         }.buttonStyle(.plain)
@@ -199,91 +221,20 @@ struct ComicBrowser: View {
         }.background(ink)
     }
 
-    private func album(_ book: ComicLink) -> some View {
-        let saved = library.comicResume(book)
-        let resume = saved.flatMap { mark in session.chapters.first { $0.id == mark.chapter.id } }
-        let details = session.document?.details
-        return List {
-            Section {
-                HStack(alignment: .top, spacing: 14) {
-                    Color.secondary.opacity(0.12)
-                        .frame(width: 100, height: 140)
-                        .overlay {
-                            AsyncImage(url: book.cover) { phase in
-                                if let image = phase.image { image.resizable().scaledToFit() }
-                                else { Image(systemName: "book.closed").foregroundStyle(.secondary) }
-                            }
-                        }.clipShape(.rect(cornerRadius: 8)).accessibilityLabel("作品封面")
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(book.name).font(.title3.bold())
-                        Text("JM\(book.id)").font(.subheadline.monospacedDigit()).textSelection(.enabled)
-                        Text("作者　" + (details?.authors.joined(separator: "、").nonEmpty ?? "未标注"))
-                            .font(.subheadline).foregroundStyle(.secondary)
-                    }
-                }.padding(.vertical, 4)
-                LabeledContent("标签", value: details?.tags.joined(separator: " · ").nonEmpty ?? "未标注")
-                if let chapter = resume ?? session.chapters.first {
-                    NavigationLink(resume != nil ? "继续阅读 · \(saved?.label ?? "")" : "开始阅读",
-                                   value: LibraryRoute.comicChapter(book, session.chapters, chapter))
-                }
-                Button(library.comicFavorites.contains { $0.id == book.id } ? "取消收藏" : "收藏漫画") {
-                    library.toggleComic(book)
-                }
-            }
-            Section("简介") {
-                Text(details?.synopsis.nonEmpty ?? "暂无简介").font(.body).textSelection(.enabled)
-            }
-            Section {
-                Picker("作品内容", selection: $showingComments) {
-                    Text("章节 · \(session.chapters.count)").tag(false)
-                    Text("评论").tag(true)
-                }.pickerStyle(.segmented)
-                if showingComments, let details {
-                    ForEach(details.comments) { comment in
-                        VStack(alignment: .leading, spacing: 5) {
-                            HStack {
-                                Text(comment.author.nonEmpty ?? "访客").font(.subheadline.bold())
-                                Spacer()
-                                Text(comment.date).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Text(comment.body).textSelection(.enabled)
-                        }
-                    }
-                    switch details.commentState {
-                    case "loading": ProgressView("正在读取评论")
-                    case "error": Button("评论读取失败，点此重试", action: session.loadComments)
-                    case "idle": ProgressView("正在读取评论").onAppear(perform: session.loadComments)
-                    default:
-                        if details.comments.isEmpty { Text("暂无评论").foregroundStyle(.secondary) }
-                        else if details.moreComments { Button("查看更多评论", action: session.loadComments) }
-                    }
-                } else {
-                    ForEach(session.chapters) { chapter in
-                        NavigationLink(chapter.name, value: LibraryRoute.comicChapter(book, session.chapters, chapter))
-                    }
-                }
-            }
-        }.scrollContentBackground(.hidden).background(ink)
-    }
 
     private func readerBar(_ doc: ComicDocument, count: Int) -> some View {
-        let id = ComicLink(url: doc.url, name: "").number(in: "photo")
-        let index = session.chapters.firstIndex { $0.id == id }
+        let index = session.currentChapterIndex
         let current = min(count, max(1, doc.position?.page ?? 1))
         return VStack(spacing: 5) {
             HStack {
-                Menu {
-                    if openedFromAlbum { Button("作品目录") { dismiss() } }
-                    else if let book = session.book { NavigationLink("作品目录", value: LibraryRoute.comicAlbum(book)) }
-                    ForEach(session.chapters) { chapter in
-                        Button(chapter.name) { if chapter.id != id { session.visit(chapter.readerURL) } }
-                    }
+                Button {
+                    choosingChapter = true
                 } label: { Label("选章", systemImage: "list.bullet") }
                 Spacer()
                 Text("第 \(Int(scrubPage ?? Double(current))) / \(count) 页").monospacedDigit()
                 Spacer()
                 if let index, session.chapters.indices.contains(index + 1) {
-                    Button("下一话") { session.visit(session.chapters[index + 1].readerURL) }
+                    Button("下一话", action: session.advanceChapter)
                 } else if openedFromAlbum {
                     Button("目录") { dismiss() }
                 } else if let book = session.book {
@@ -305,8 +256,4 @@ struct ComicBrowser: View {
             }
         }.padding(.horizontal).padding(.vertical, 9).background(.regularMaterial)
     }
-}
-
-private extension String {
-    var nonEmpty: String? { isEmpty ? nil : self }
 }
